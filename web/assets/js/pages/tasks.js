@@ -22,22 +22,32 @@
       daily: '日任务', weekly: '周任务', monthly: '月任务', once: '次任务'
     };
     var state = { cat: 'all', kind: '', open: {}, data: null };
-    var main = Layout.staffShell({ title: '我的任务', active: 'tasks' }, UI.skeleton(3));
+    var main = Layout.staffShell({ title: '任务', active: 'tasks' });
+    var taskPane = U.el('div', { class: 'page-pane' });
+    main.appendChild(taskPane);
     load();
 
     function load() {
-      main.innerHTML = '';
-      main.appendChild(UI.skeleton(3));
+      taskPane.innerHTML = '';
+      taskPane.appendChild(UI.skeleton(3));
       api.taskMyList().then(function (res) {
         state.data = res;
         /* 角标按后端口径刷新：今天待完成数字 + 逾期红点 */
         Layout.setTaskPending(res.todayPending || 0);
         Layout.setTaskOverdue((res.overdueCount || 0) > 0);
-        main.innerHTML = '';
-        main.appendChild(render(res));
+        /* 顶部统计：逾期 / 待完成 / 待审核 */
+        Layout.updateHero({
+          stats: [
+            { value: res.overdueCount || 0, label: '逾期' },
+            { value: res.todayPending || 0, label: '待完成' },
+            { value: res.reviewPending || 0, label: '待审核' }
+          ]
+        });
+        taskPane.innerHTML = '';
+        taskPane.appendChild(render(res));
       }).catch(function (e) {
-        main.innerHTML = '';
-        main.appendChild(UI.errorState({ message: e.message, onRetry: load }));
+        taskPane.innerHTML = '';
+        taskPane.appendChild(UI.errorState({ message: e.message, onRetry: load }));
       });
     }
 
@@ -80,7 +90,8 @@
         var isMine = !t.assigneeId || t.assigneeId === myId;
         /* 逾期入口数字与逾期页同口径：本人可见的逾期实例，再叠加当前分类 */
         if (t.status === 'overdue' && isMine) out.overdueCount++;
-        if (t.periodDate !== today || t.status === 'overdue') return;
+        /* 逾期任务也进入当前列表，不再单独归纳折叠 */
+        if (t.periodDate !== today && t.status !== 'overdue') return;
         if (t.parentId) {
           /* 服务端已按全部子项汇总分组时，直接用 groups；此处只做旧接口兜底 */
           if (!serverGroups.length) {
@@ -104,7 +115,7 @@
 
       if (serverGroups.length) {
         serverGroups.forEach(function (g) {
-          if (g.periodDate !== today) return;
+          if (g.periodDate !== today && !(Number(g.overdue || 0) > 0)) return;
           if (state.kind && (g.kindId || 'sys') !== state.kind) return;
           if (state.cat === 'mine') {
             var mine = (g.children || []).some(function (c) { return c.assigneeId === myId; });
@@ -131,6 +142,13 @@
         });
       }
       out.todayGroups.sort(function (a, b) { return String(a.title).localeCompare(String(b.title)); });
+      /* 逾期任务排在前面，其余按截止时间 */
+      out.todaySingles.sort(function (a, b) {
+        var ao = a.status === 'overdue' ? 0 : 1;
+        var bo = b.status === 'overdue' ? 0 : 1;
+        if (ao !== bo) return ao - bo;
+        return String(a.deadlineAt || '').localeCompare(String(b.deadlineAt || ''));
+      });
       return out;
     }
 
@@ -321,28 +339,7 @@
         paintToday();
       }
 
-      function goOverdue() {
-        location.href = overdueHref();
-      }
-
       function paintToday() {
-        if (v.overdueCount > 0) {
-          content.appendChild(U.el('div', {
-            class: 'card',
-            style: { marginBottom: '12px', backgroundImage: 'linear-gradient(90deg, var(--bad-tint), transparent 48%)', cursor: 'pointer' },
-            onclick: goOverdue
-          }, [
-            U.el('div', {
-              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px' }
-            }, [
-              U.el('div', {}, [
-                U.el('div', { style: { fontWeight: '700', color: 'var(--danger)' }, text: '逾期任务 ' + v.overdueCount + ' 项' }),
-                U.el('div', { class: 'small muted', style: { marginTop: '2px' }, text: '已过截止时间，可进入逾期页补交返图' })
-              ]),
-              U.el('span', { class: 'small', style: { color: 'var(--danger)', fontWeight: '600' }, text: '去处理 ›' })
-            ])
-          ]));
-        }
         if (!v.todaySingles.length && !v.todayGroups.length) {
           var cat = catLabel(state.cat);
           var kindName = state.kind ? kindLabel(state.kind) : '';
@@ -377,92 +374,146 @@
       return wrap;
     }
 
-    /* 母任务分组：一张卡片，摘要三行；展开后按紧凑列表展示子任务 */
+    /* 母任务分组：一张卡片，标题/描述/周期类型/进度/截止 + 子任务 + 组级改派 */
     function groupCard(g) {
       var children = g.children || [];
-      return taskShell({
-        key: 'g:' + g.parentId + '|' + g.periodDate,
+      var extra = U.el('div', { class: 'tlc-sub-list' });
+      children.forEach(function (c) { extra.appendChild(subTaskRow(c)); });
+      var canManage = !!(state.data && state.data.canManage);
+      var busy = children.some(function (c) {
+        return c.status === 'pending' || c.status === 'rejected' || c.status === 'overdue';
+      });
+      var actions = U.el('div', { class: 'tlc-actions' });
+      if (canManage && busy) {
+        actions.appendChild(U.el('button', {
+          class: 'btn btn-ghost btn-sm', type: 'button', text: '改派整组',
+          onclick: function () { openReassignGroup(g); }
+        }));
+      }
+      return taskCardShell({
         title: g.title,
+        desc: g.content || '',
+        cycleLabel: g.cycleLabel,
+        kindName: g.kindName,
         status: UI.badge('进度 ' + (g.progressText || '0/0'), 'info'),
-        deadline: deadlineText(g),
-        completer: g.defaultAssigneeDisplayName || '组内成员',
-        subtasks: children.map(function (c) { return c.title; }),
-        detail: function () { return groupDetail(g); }
+        deadline: groupDeadline(children),
+        owner: g.defaultAssigneeDisplayName || '组内成员',
+        actions: actions,
+        extra: extra
       });
     }
 
-    /* 单条任务：一张卡片，摘要固定三行；展开显示要求、示例图与操作 */
+    /* 单条任务：参考图样式，操作固定在卡片下方 */
     function taskCard(t) {
-      return taskShell({
-        key: taskKey(t),
+      var extra = U.el('div');
+      if (t.sampleImages && t.sampleImages.length) extra.appendChild(sampleThumbs(t.sampleImages, t.title));
+      if (t.completionScope === 'all' && t.missingNames && t.missingNames.length) {
+        var miss = t.missingNames.slice(0, 4).join('、');
+        if (t.missingNames.length > 4) miss += ' 等 ' + t.missingNames.length + ' 人';
+        extra.appendChild(U.el('div', { class: 'task-card-note', style: { marginTop: '8px' }, text: '未完成：' + miss }));
+      }
+      if (t.status === 'rejected') {
+        extra.appendChild(U.el('div', { class: 'task-card-note', style: { marginTop: '8px', color: 'var(--danger)' }, text: '驳回原因：' + (t.rejectReason || '未填写') }));
+      }
+      if (t.images && t.images.length) extra.appendChild(thumbs(t.images, t.title));
+      return taskCardShell({
         title: t.title,
-        status: statusBadge(t),
-        deadline: deadlineText(t),
-        completer: completerValue(t),
-        subtasks: null,
-        detail: function () { return singleDetail(t); }
+        desc: t.content || '',
+        cycleLabel: t.cycleLabel,
+        kindName: t.kindName,
+        status: listStatus(t),
+        deadline: friendlyDeadline(t),
+        owner: completerValue(t),
+        actions: actionWrap(t, false),
+        extra: extra
       });
     }
 
-    /* 卡片外壳：标题 / 截止 / 完成人三行，点击整卡展开；展开状态写入 state.open */
-    function taskShell(o) {
-      var open = !!state.open[o.key];
-      var card = U.el('div', { class: 'card task-card' + (open ? ' is-open' : ''), style: { marginBottom: '10px' } });
-      var head = U.el('div', {
-        class: 'task-card-head', role: 'button', tabindex: '0',
-        'aria-expanded': open ? 'true' : 'false'
+    /* 卡片外壳：上标题描述与状态，中间周期/类型与截止，下方操作与负责人 */
+    function taskCardShell(o) {
+      var card = U.el('div', { class: 'tlc' });
+      card.appendChild(U.el('div', { class: 'tlc-head' }, [
+        U.el('div', { class: 'tlc-title' }, [
+          U.el('span', { class: 'tlc-dot', 'aria-hidden': 'true' }),
+          U.el('span', { class: 'tlc-title-text', text: o.title })
+        ]),
+        U.el('div', { class: 'tlc-status' }, [o.status])
+      ]));
+      if (o.desc) card.appendChild(U.el('div', { class: 'tlc-desc', text: o.desc }));
+      var tags = U.el('div', { class: 'tlc-tags' });
+      [o.cycleLabel, o.kindName].forEach(function (x) {
+        if (x) tags.appendChild(U.el('span', { class: 'tlc-chip', text: x }));
       });
-      head.appendChild(U.el('div', { class: 'task-card-title-row' }, [
-        U.el('div', { class: 'task-card-title', text: o.title }),
-        U.el('div', { class: 'task-card-status' }, [o.status])
+      card.appendChild(U.el('div', { class: 'tlc-meta' }, [
+        tags,
+        U.el('div', { class: 'tlc-deadline' }, [
+          U.el('span', { class: 'tlc-clock', html: UI.icon('clock', 14) }),
+          U.el('span', { text: o.deadline })
+        ])
       ]));
-      head.appendChild(U.el('div', { class: 'task-card-meta' }, [
-        U.el('span', { class: 'task-card-k', text: '截止' }),
-        U.el('span', { class: 'task-card-v', text: o.deadline })
+      if (o.extra && o.extra.children.length) card.appendChild(o.extra);
+      if (o.actions) { o.actions.className = 'tlc-actions'; o.actions.style.marginTop = '0'; }
+      card.appendChild(U.el('div', { class: 'tlc-foot' }, [
+        o.actions || U.el('div'),
+        U.el('div', { class: 'tlc-owner' }, [
+          U.el('span', { text: '负责人 ' }),
+          U.el('strong', { text: o.owner || '—' })
+        ])
       ]));
-      head.appendChild(U.el('div', { class: 'task-card-meta' }, [
-        U.el('span', { class: 'task-card-k', text: '完成人' }),
-        U.el('span', { class: 'task-card-v', text: o.completer })
-      ]));
-      if (o.subtasks && o.subtasks.length) {
-        head.appendChild(U.el('div', {
-          class: 'task-card-meta task-card-subtasks',
-          title: o.subtasks.join('、')
-        }, [
-          U.el('span', { class: 'task-card-k', text: '子任务' }),
-          U.el('span', { class: 'task-card-v', text: o.subtasks.join('、') })
-        ]));
-      }
-      head.appendChild(U.el('span', { class: 'task-card-caret', 'aria-hidden': 'true', text: '▾' }));
-      card.appendChild(head);
-
-      var detail = U.el('div', { class: 'task-card-detail', style: { display: open ? '' : 'none' } });
-      var built = false;
-      function ensureDetail() {
-        if (built) return;
-        detail.appendChild(o.detail());
-        built = true;
-      }
-      if (open) ensureDetail();
-      card.appendChild(detail);
-
-      function toggle() {
-        open = !open;
-        state.open[o.key] = open;
-        if (open) ensureDetail();
-        detail.style.display = open ? '' : 'none';
-        head.setAttribute('aria-expanded', open ? 'true' : 'false');
-        card.classList.toggle('is-open', open);
-      }
-      head.addEventListener('click', toggle);
-      head.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
-      });
       return card;
     }
 
-    function taskKey(t) {
-      return 't:' + (t.id || (String(t.templateId || '') + '|' + String(t.periodDate || '') + '|' + String(t.assigneeId || '')));
+    /* 状态徽章：逾期待完成 / 待完成 / 其他状态 */
+    function listStatus(t) {
+      if (t.status === 'overdue') return UI.badge('逾期待完成', 'danger');
+      if (t.status === 'pending') return UI.badge('待完成', 'warn');
+      return statusBadge(t);
+    }
+
+    /* 分组子任务：同一卡片内展示，操作位于子任务下方 */
+    function subTaskRow(c) {
+      var row = U.el('div', { class: 'tlc-sub' });
+      row.appendChild(U.el('div', { class: 'tlc-sub-head' }, [
+        U.el('div', { class: 'tlc-sub-title', text: c.title }),
+        listStatus(c)
+      ]));
+      if (c.content) row.appendChild(U.el('div', { class: 'tlc-sub-desc', text: c.content }));
+      var tags = U.el('div', { class: 'tlc-tags' });
+      [c.cycleLabel, c.kindName].forEach(function (x) {
+        if (x) tags.appendChild(U.el('span', { class: 'tlc-chip', text: x }));
+      });
+      row.appendChild(U.el('div', { class: 'tlc-sub-meta' }, [
+        tags,
+        U.el('span', { class: 'tlc-sub-deadline', text: '截止 ' + friendlyDeadline(c) })
+      ]));
+      if (c.sampleImages && c.sampleImages.length) row.appendChild(sampleThumbs(c.sampleImages, c.title));
+      if (c.images && c.images.length) row.appendChild(thumbs(c.images, c.title));
+      var act = actionWrap(c, true);
+      act.className = 'tlc-actions';
+      act.style.marginTop = '0';
+      row.appendChild(U.el('div', { class: 'tlc-sub-foot' }, [
+        act,
+        U.el('div', { class: 'tlc-owner', text: '负责人 ' + completerValue(c) })
+      ]));
+      return row;
+    }
+
+    /* 截止时间：当天显示「今天 HH:mm」 */
+    function friendlyDeadline(t) {
+      var raw = t.deadlineAt || t.deadlineText || '';
+      var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(raw));
+      if (!m) return deadlineText(t);
+      if (m[1] + '-' + m[2] + '-' + m[3] === U.today()) return '今天 ' + m[4] + ':' + m[5];
+      return m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5];
+    }
+
+    function groupDeadline(children) {
+      var best = '';
+      children.forEach(function (c) {
+        var v = c.deadlineAt || '';
+        if (v && (!best || v < best)) best = v;
+      });
+      return best ? friendlyDeadline({ deadlineAt: best }) : '—';
     }
 
     function deadlineText(t) {
@@ -480,67 +531,6 @@
       if (t.assigneeSource === 'self') return who + '（单独指派）';
       if (t.assigneeSource === 'inherit') return who + '（继承）';
       return who;
-    }
-
-    /* 单任务展开区：要求、示例图、返图、改派与完成操作 */
-    function singleDetail(t) {
-      var box = U.el('div');
-      if (t.content) box.appendChild(U.el('div', { class: 'task-card-content', text: t.content }));
-      if (t.sampleImages && t.sampleImages.length) box.appendChild(sampleThumbs(t.sampleImages, t.title));
-
-      var tags = [];
-      if (t.kindId && t.kindId !== 'sys') tags.push(UI.badge(t.kindName || kindLabel(t.kindId), 'info'));
-      if (t.completionMode === 'confirm') tags.push(UI.badge('仅需确认', 'info'));
-      if (t.completionScope === 'all') tags.push(UI.badge((t.progressText || '0/0') + ' 已完成', 'warn'));
-      if (t.periodDate) tags.push(U.el('span', { class: 'task-card-note', text: '执行日 ' + U.fmtDate(t.periodDate) }));
-      if (t.groupTitle) tags.push(U.el('span', { class: 'task-card-note', text: '分组：' + t.groupTitle }));
-      if (tags.length) box.appendChild(U.el('div', { class: 'task-card-tags' }, tags));
-
-      if (t.completionScope === 'all' && t.missingNames && t.missingNames.length) {
-        var miss = t.missingNames.slice(0, 4).join('、');
-        if (t.missingNames.length > 4) miss += ' 等 ' + t.missingNames.length + ' 人';
-        box.appendChild(U.el('div', { class: 'task-card-note', style: { marginTop: '8px' }, text: '未完成：' + miss }));
-      }
-      if (t.status === 'rejected') {
-        box.appendChild(U.el('div', { class: 'task-card-note', style: { marginTop: '8px', color: 'var(--danger)' }, text: '驳回原因：' + (t.rejectReason || '未填写') }));
-      }
-      if (t.images && t.images.length) box.appendChild(thumbs(t.images, t.title));
-      box.appendChild(actionWrap(t, false));
-      return box;
-    }
-
-    /* 分组展开区：子任务按紧凑列表排列，不再铺成格子 */
-    function groupDetail(g) {
-      var box = U.el('div');
-      var children = g.children || [];
-      var groupBusy = children.some(function (c) {
-        return c.status === 'pending' || c.status === 'rejected' || c.status === 'overdue';
-      });
-      if (state.data && state.data.canManage && groupBusy) {
-        box.appendChild(U.el('div', { class: 'task-card-actions', style: { justifyContent: 'flex-start', marginTop: '0', marginBottom: '4px' } }, [
-          U.el('button', {
-            class: 'btn btn-ghost btn-sm', type: 'button', text: '改派整组',
-            onclick: function () { openReassignGroup(g); }
-          })
-        ]));
-      }
-      if (!children.length) {
-        box.appendChild(U.el('div', { class: 'task-card-note', text: '该分组暂无可执行子任务。' }));
-        return box;
-      }
-      children.forEach(function (c) {
-        var row = U.el('div', { class: 'task-sub-row' });
-        row.appendChild(U.el('div', { class: 'task-sub-head' }, [
-          U.el('div', { class: 'task-sub-title', text: c.title }),
-          statusBadge(c)
-        ]));
-        row.appendChild(U.el('div', { class: 'task-sub-meta', text: '截止 ' + deadlineText(c) + ' · 完成人 ' + completerValue(c) }));
-        if (c.content) row.appendChild(U.el('div', { class: 'task-sub-content', text: c.content }));
-        if (c.sampleImages && c.sampleImages.length) row.appendChild(sampleThumbs(c.sampleImages, c.title));
-        row.appendChild(actionWrap(c, true));
-        box.appendChild(row);
-      });
-      return box;
     }
 
     /* 操作区：改派 / 上传返图 / 标记完成；管理岗可代完成 */
@@ -562,9 +552,19 @@
           var confirmMode = t.completionMode === 'confirm';
           wrap.appendChild(U.el('button', {
             class: 'btn btn-primary btn-sm', type: 'button',
-            text: confirmMode ? '标记完成' : (t.status === 'overdue' ? '补交返图' : (t.status === 'rejected' ? '重新提交' : '上传返图')),
-            onclick: function () { confirmMode ? finishConfirm(t) : openSubmit(t); }
+            text: confirmMode ? '点击完成' : (t.status === 'overdue' ? '补交返图' : (t.status === 'rejected' ? '重新提交' : '上传返图')),
+            onclick: function () {
+              if (confirmMode) finishConfirm(t);
+              else openSubmit(t);
+            }
           }));
+          /* 关联链接：与完成按钮并排展示 */
+          if (t.linkUrl) {
+            wrap.appendChild(U.el('a', {
+              class: 'btn btn-ghost btn-sm', href: t.linkUrl, target: '_blank', rel: 'noopener',
+              text: '关联链接'
+            }));
+          }
         } else if (state.data && state.data.canManage) {
           wrap.appendChild(U.el('button', {
             class: 'btn btn-ghost btn-sm', type: 'button', text: '标记完成',
@@ -591,12 +591,9 @@
     }
 
     function thumbs(images, title) {
-      var box = U.el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' } });
+      var box = U.el('div', { class: 'chip-line', style: { marginTop: '8px' } });
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '返图',
-          style: { width: '52px', height: '52px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer' }
-        });
+        var img = U.el('img', { alt: '返图', class: 'thumb-52' });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {
@@ -611,17 +608,12 @@
     /* 拍摄示例图：横向排列，点击可放大；仅参考，不影响任务状态 */
     function sampleThumbs(images, title) {
       var box = U.el('div', {
-        style: { display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', overflowX: 'auto', paddingBottom: '2px' }
+        class: 'chip-line',
+        style: { marginTop: '6px', flexWrap: 'nowrap', overflowX: 'auto', paddingBottom: '2px' }
       });
-      box.appendChild(U.el('span', { class: 'small muted', style: { flex: '0 0 auto' }, text: '拍摄示例' }));
+      box.appendChild(U.el('span', { class: 'small muted nowrap', text: '拍摄示例' }));
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '拍摄示例',
-          style: {
-            width: '48px', height: '48px', flex: '0 0 auto', objectFit: 'cover',
-            borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer'
-          }
-        });
+        var img = U.el('img', { alt: '拍摄示例', class: 'thumb-52', style: { width: '48px', height: '48px', flex: '0 0 auto' } });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {
@@ -633,7 +625,7 @@
       return box;
     }
 
-    /* 仅需确认的任务：点击后直接完成，无需上传附件 */
+    /* 点击完成的任务：确认后直接完成，无需上传附件 */
     function finishConfirm(t) {
       UI.confirm({
         title: '确认完成任务',
@@ -796,15 +788,13 @@
           }));
         }
         if (r.images && r.images.length) body.appendChild(reviewThumbs(r));
-        var ops = U.el('div', {
-          style: { display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }
-        });
+        var ops = U.el('div', { class: 'data-row-actions', style: { justifyContent: 'flex-end', marginTop: '10px' } });
         var rejectBtn = U.el('button', {
-          class: 'btn btn-ghost btn-sm', type: 'button', text: '驳回', style: { minWidth: '72px' }
+          class: 'btn btn-ghost btn-sm', type: 'button', text: '驳回'
         });
         rejectBtn.addEventListener('click', function () { openReject(r, card); });
         var approveBtn = U.el('button', {
-          class: 'btn btn-primary btn-sm', type: 'button', text: '通过', style: { minWidth: '72px' }
+          class: 'btn btn-primary btn-sm', type: 'button', text: '通过'
         });
         approveBtn.addEventListener('click', function () { approve(r, card, approveBtn); });
         ops.appendChild(rejectBtn);
@@ -815,15 +805,9 @@
       }
 
       function reviewThumbs(r) {
-        var box = U.el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' } });
+        var box = U.el('div', { class: 'chip-line', style: { marginTop: '8px' } });
         r.images.forEach(function (key, i) {
-          var img = U.el('img', {
-            alt: '返图',
-            style: {
-              width: '56px', height: '56px', objectFit: 'cover', borderRadius: '6px',
-              border: '1px solid var(--line)', cursor: 'pointer'
-            }
-          });
+          var img = U.el('img', { alt: '返图', class: 'thumb-52', style: { width: '56px', height: '56px' } });
           api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
           img.addEventListener('click', function () {
             api.getFileUrl(key).then(function (url) {
@@ -849,7 +833,7 @@
 
       function openReject(r, card) {
         var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
-        form.innerHTML = '<div class="field"><label class="label">驳回原因 <i class="req">*</i></label>' +
+        form.innerHTML = '<div class="field"><label class="field-label">驳回原因 <i class="req">*</i></label>' +
           '<textarea class="textarea" name="reason" rows="3" maxlength="200" placeholder="如：返图不清晰，请重新拍摄操作台"></textarea></div>';
         UI.openModal({
           title: '驳回任务',
@@ -900,49 +884,52 @@
         var wd = [[1, '周一'], [2, '周二'], [3, '周三'], [4, '周四'], [5, '周五'], [6, '周六'], [7, '周日']];
         var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
         form.innerHTML =
-          '<div class="field"><label class="label">任务标题 <i class="req">*</i></label>' +
+          '<div class="field"><label class="field-label">任务标题 <i class="req">*</i></label>' +
           '<input class="input" name="title" maxlength="60" placeholder="如：晚班闭店清洁"></div>' +
-          '<div class="field"><label class="label">具体内容 <i class="req">*</i></label>' +
+          '<div class="field"><label class="field-label">具体内容 <i class="req">*</i></label>' +
           '<textarea class="textarea" name="content" rows="3" maxlength="2000" placeholder="写清完成标准与注意事项"></textarea></div>' +
-          '<div class="field"><label class="label">类型</label>' +
+          '<div class="field"><label class="field-label">类型</label>' +
           '<select class="select" name="kindId">' + kindOpts + '</select></div>' +
-          '<div class="field"><label class="label">循环方式 <i class="req">*</i></label>' +
+          '<div class="field"><label class="field-label">循环方式 <i class="req">*</i></label>' +
           '<select class="select" name="cycle">' +
           '<option value="once">一次性</option><option value="daily" selected>日循环</option>' +
           '<option value="weekly">周循环</option><option value="monthly">月循环</option></select></div>' +
-          '<div class="field" data-weekly style="display:none"><label class="label">星期几（可多选） <i class="req">*</i></label>' +
+          '<div class="field" data-weekly style="display:none"><label class="field-label">星期几（可多选） <i class="req">*</i></label>' +
           '<div style="display:flex;flex-wrap:wrap;gap:8px 12px;">' + wd.map(function (w) {
             return '<label style="font-weight:400;"><input type="checkbox" name="wd" value="' + w[0] + '"> ' + w[1] + '</label>';
           }).join('') + '</div></div>' +
-          '<div class="field" data-monthly style="display:none"><label class="label">每月几号 <i class="req">*</i></label>' +
+          '<div class="field" data-monthly style="display:none"><label class="field-label">每月几号 <i class="req">*</i></label>' +
           '<select class="select" name="monthDay">' + (function () {
             var out = '';
             for (var i = 1; i <= 31; i++) out += '<option value="' + i + '">' + i + ' 号</option>';
             return out;
           })() + '</select></div>' +
-          '<div class="field"><label class="label">生效日期 <i class="req">*</i></label>' +
+          '<div class="field"><label class="field-label">生效日期 <i class="req">*</i></label>' +
           '<div style="display:flex;gap:8px;align-items:center;">' +
           '<input class="input" type="date" name="startDate" value="' + U.today() + '">' +
           '<span class="small muted">至</span>' +
           '<input class="input" type="date" name="endDate"></div>' +
           '<div class="hint">结束日期留空表示长期有效。</div></div>' +
-          '<div class="field"><label class="label">发布与截止时间 <i class="req">*</i></label>' +
+          '<div class="field"><label class="field-label">发布与截止时间 <i class="req">*</i></label>' +
           '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
           '<input class="input" type="time" name="publishTime" value="00:00" style="max-width:120px">' +
           '<span class="small muted">发布</span>' +
           '<input class="input" type="time" name="deadlineTime" value="23:59" style="max-width:120px">' +
           '<span class="small muted">截止</span></div></div>' +
-          '<div class="field"><label class="label">执行人</label>' +
+          '<div class="field"><label class="field-label">执行人</label>' +
           '<select class="select" name="assigneeId"><option value="">公共任务（全店可见）</option>' + staffOpts + '</select></div>' +
-          '<div class="field"><label class="label">完成方式</label>' +
+          '<div class="field"><label class="field-label">完成方式</label>' +
           '<select class="select" name="completionMode">' +
-          '<option value="upload">附件上传（需上传返图）</option>' +
-          '<option value="confirm">仅需确认（点击完成即可）</option></select></div>';
+          '<option value="upload">上传附件完成（需上传返图）</option>' +
+          '<option value="confirm">点击完成（员工点击即可完成）</option></select></div>' +
+          '<div class="field"><label class="field-label">关联链接（可选）</label>' +
+          '<input class="input" name="linkUrl" maxlength="500" placeholder="https://…">' +
+          '<div class="hint">员工任务卡片会在完成按钮旁显示「关联链接」按钮。</div></div>';
 
         /* 示例图：最多 3 张，仅参考 */
         var sampleKeys = [];
         var sampleField = U.el('div', { class: 'field' });
-        sampleField.appendChild(U.el('label', { class: 'label', text: '拍摄示例图' }));
+        sampleField.appendChild(U.el('span', { class: 'field-label', text: '拍摄示例图' }));
         sampleField.appendChild(U.el('div', { class: 'hint', text: '供员工参考，不参与完成判定；支持 JPG / PNG / WEBP，最多 3 张。' }));
         var sampleRow = U.el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' } });
         var sampleInput = U.el('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, style: { display: 'none' } });
@@ -978,7 +965,7 @@
               var ext = String(file.name || '').split('.').pop().toLowerCase();
               if (['jpg', 'jpeg', 'png', 'webp'].indexOf(ext) < 0) { UI.toast('示例图仅支持 JPG / PNG / WEBP', 'error'); return null; }
               if (file.size > 10 * 1024 * 1024) { UI.toast('示例图单张不能超过 10MB', 'error'); return null; }
-              return api.uploadFile(file, 'photo').then(function (r) {
+              return api.uploadFile(file, 'photo', 'task').then(function (r) {
                 if (r && r.key && sampleKeys.indexOf(r.key) < 0) sampleKeys.push(r.key);
                 paintSamples();
               }).catch(function (e) { UI.toast(e.message, 'error'); });
@@ -1029,10 +1016,12 @@
                   deadlineTime: fd.get('deadlineTime') || '23:59',
                   assigneeId: String(fd.get('assigneeId') || ''),
                   completionMode: fd.get('completionMode') || 'upload',
+                  linkUrl: String(fd.get('linkUrl') || '').trim(),
                   sampleImages: sampleKeys.slice(0, 3)
                 };
                 if (payload.title.length < 2) { UI.toast('任务标题至少 2 个字', 'error'); return false; }
                 if (payload.content.length < 2) { UI.toast('请填写任务具体内容', 'error'); return false; }
+                if (payload.linkUrl && !/^https?:\/\//i.test(payload.linkUrl)) { UI.toast('关联链接必须以 http:// 或 https:// 开头', 'error'); return false; }
                 if (!payload.startDate) { UI.toast('请选择生效开始日期', 'error'); return false; }
                 if (payload.deadlineTime <= payload.publishTime) { UI.toast('截止时间必须晚于发布时间（同一天内）', 'error'); return false; }
                 if (cycle === 'weekly' && !weekdays.length) { UI.toast('周循环请至少选择一个星期', 'error'); return false; }
@@ -1061,23 +1050,21 @@
         title: t.assigneeId ? '改派任务' : '指派任务',
         subject: '任务：' + t.title + ' · ' + U.fmtDate(t.periodDate) + ' · 当前指派：' + (t.assigneeDisplayName || t.assigneeName || '未指派（公共任务）'),
         currentId: t.assigneeId || '',
-        hint: t.parentId
-          ? '单独指派后，该子任务不再跟随母任务默认指派人；只更新未提交的期次，已提交待审核或已完成不受影响。'
-          : '指派后该任务的全部未完成期次归新指派人，其他员工不再看到；已提交待审核或已完成的任务不受影响。',
+        hint: '仅改派当前这一期（' + U.fmtDate(t.periodDate) + '），后续周期保持原指派；已提交待审核或已完成的任务不受影响。',
         actionText: t.assigneeId ? '确认改派' : '确认指派',
         params: { id: t.id }
       });
     }
 
-    /* 分组整组改派：只同步未单独指定过的子任务 */
+    /* 分组整组改派：仅改派该期次，后续周期保持原指派 */
     function openReassignGroup(g) {
       openAssigneeDialog({
         title: '改派整组',
         subject: '分组：' + g.title + ' · 期间 ' + U.fmtDate(g.periodDate) + ' · 组默认：' + (g.defaultAssigneeDisplayName || '公共分组'),
         currentId: g.defaultAssigneeId || '',
-        hint: '只同步未单独指定的子任务；单独指定过的子任务保持不变。已提交待审核或已完成的期次不受影响。',
+        hint: '仅改派当前这一期（' + U.fmtDate(g.periodDate) + '），后续周期保持原指派；单独指定过的子任务与已提交待审核/已完成的任务不受影响。',
         actionText: '确认改派整组',
-        params: { groupId: g.parentId }
+        params: { groupId: g.parentId, periodDate: g.periodDate }
       });
     }
 
@@ -1102,7 +1089,7 @@
           text: o.subject
         }));
         body.appendChild(U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: '指派给' }),
+          U.el('span', { class: 'field-label', text: '指派给' }),
           select
         ]));
         body.appendChild(U.el('p', { class: 'hint', text: o.hint }));
@@ -1164,7 +1151,7 @@
         files.forEach(function (file) {
           chain = chain.then(function () {
             if (keys.length >= 9) return null;
-            return api.uploadFile(file, 'photo').then(function (res) {
+            return api.uploadFile(file, 'photo', 'task').then(function (res) {
               if (!res || !res.key) return null;
               keys.push(res.key);
               var img = U.el('img', { src: res.url, alt: '返图', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '6px' } });

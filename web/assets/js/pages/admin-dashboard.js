@@ -1,12 +1,19 @@
-/* P07 管理端 — 工作台 */
+/* P07 管理端 — 工作台（v10 移动优先） */
 (function () {
   'use strict';
 
   window.Pages = window.Pages || {};
 
-  window.Pages['admin-dashboard'] = function (ctx) {
+  window.Pages['admin-dashboard'] = function () {
     var wrap = U.el('div', UI.skeleton(4));
-    Layout.adminShell({ title: '工作台', active: 'admin-dashboard' }, wrap);
+    Layout.adminShell({
+      title: '工作台', active: 'admin-dashboard',
+      stats: [
+        { value: '—', label: '待审批' },
+        { value: '—', label: '待发布' },
+        { value: '—', label: '风险提醒' }
+      ]
+    }, wrap);
 
     api.getDashboard().then(function (d) {
       wrap.innerHTML = '';
@@ -17,180 +24,249 @@
     });
 
     function render(d) {
-      var box = U.el('div');
-      var ses = Auth.current();
+      var isSuper = Auth.isSuper && Auth.isSuper();
+      var healthSoon = (d.expiry.list || []).filter(function (x) { return x.type === '健康证' && x.state === 'soon'; }).length;
+      var healthExpired = (d.expiry.list || []).filter(function (x) { return x.type === '健康证' && x.state === 'expired'; }).length;
+      var corrections = (d.corrections.list || []).filter(function (c) { return isSuper || !c.superOnly; });
+      var pendingApprovals = (d.pending.count || 0) + (d.leaves.pending || 0) + corrections.length;
+      var pendingPublish = (d.salary.published < d.salary.total ? 1 : 0) + (d.score.published < d.score.total ? 1 : 0);
+      var risks = healthExpired + (d.pending.overdue || 0) + (d.leaves.pending > 0 ? 1 : 0);
 
-      box.appendChild(U.el('div', { class: 'page-head' }, [
-        U.el('p', { text: U.today() + ' · ' + api.storeInfo().shortName + ' · 在职 ' + d.staffTotals.active + ' 人，待审核 ' + d.staffTotals.pending + ' 人' }),
-        U.el('div', { class: 'page-actions' }, [
-          U.el('a', { class: 'btn btn-ghost btn-sm', href: 'admin-staff.html', text: '员工档案' }),
-          U.el('a', { class: 'btn btn-primary btn-sm', href: 'admin-leave.html', text: '处理排休（' + d.leaves.pending + '）' })
-        ])
+      Layout.setAdminStats([
+        { value: pendingApprovals, label: '待审批' },
+        { value: pendingPublish, label: '待发布' },
+        { value: risks, label: '风险提醒' }
+      ]);
+
+      var box = U.el('div');
+      box.appendChild(U.el('div', { class: 'admin-sheet-head' }, [
+        U.el('strong', { text: '今日概览' }),
+        U.el('span', { text: U.today() + ' · ' + api.storeInfo().shortName })
       ]));
 
-      var healthSoon = d.expiry.list.filter(function (x) { return x.type === '健康证' && x.state === 'soon'; }).length;
-      var healthExpired = d.expiry.list.filter(function (x) { return x.type === '健康证' && x.state === 'expired'; }).length;
-
-      var stats = U.el('div', { class: 'stat-grid' });
-      stats.appendChild(statCard({
-        label: '待审核档案', value: d.pending.count, unit: '份',
+      var kpis = U.el('div', { class: 'admin-kpi-grid' });
+      kpis.appendChild(kpi({
+        icon: 'users', value: d.pending.count, unit: '份',
+        label: '待审核档案',
         sub: d.pending.overdue ? d.pending.overdue + ' 份已超过 24 小时' : '暂无超时',
-        cls: d.pending.overdue ? 'danger' : 'warn',
+        cls: d.pending.overdue ? 'alert' : 'warn',
         href: 'admin-staff.html?status=pending'
       }));
-      stats.appendChild(statCard({
-        label: '健康证 30 天内到期', value: healthSoon, unit: '人',
+      kpis.appendChild(kpi({
+        icon: 'shield', value: healthSoon, unit: '人',
+        label: '健康证 30 天内到期',
         sub: healthExpired ? healthExpired + ' 人已过期' : '暂无过期',
-        cls: healthExpired ? 'danger' : (healthSoon ? 'warn' : 'success'),
+        cls: healthExpired ? 'alert' : (healthSoon ? 'warn' : 'ok'),
         href: 'admin-staff.html?expiry=health'
       }));
-      stats.appendChild(statCard({
-        label: '本月薪资未发布', value: d.salary.entered, unit: '/ ' + d.salary.total + ' 已录',
+      kpis.appendChild(kpi({
+        icon: 'money', value: d.salary.entered, unit: '/ ' + d.salary.total + ' 已录',
+        label: '本月薪资录入',
         sub: d.salary.published ? '已发布 ' + d.salary.published + ' 人' : '尚未整月发布',
-        cls: d.salary.published ? 'success' : 'warn',
+        cls: d.salary.published ? 'ok' : 'warn',
         href: 'admin-salary.html?month=' + d.month
       }));
-      stats.appendChild(statCard({
-        label: '本月量化分未完成', value: d.score.entered, unit: '/ ' + d.score.total + ' 已打',
+      kpis.appendChild(kpi({
+        icon: 'star', value: d.score.entered, unit: '/ ' + d.score.total + ' 已打',
+        label: '本月量化分',
         sub: d.score.published ? '已发布 ' + d.score.published + ' 人' : '尚未整月发布',
-        cls: d.score.published ? 'success' : 'warn',
+        cls: d.score.published ? 'ok' : 'warn',
         href: 'admin-score.html?month=' + d.month
       }));
-      box.appendChild(stats);
+      box.appendChild(kpis);
 
-      /* 待办 */
-      var todoCard = U.el('div', { class: 'card' });
-      todoCard.appendChild(U.el('div', { class: 'card-head' }, [
-        U.el('div', {}, [
-          U.el('div', { class: 'card-title', text: '待办清单' }),
-          U.el('div', { class: 'card-sub', text: '按紧急度排序：超时审核、过期证件、待发布数据' })
-        ]),
-        U.el('span', { class: 'badge badge-warn', text: '共 ' + todoCount(d) + ' 项' })
+      var grid = U.el('div', { class: 'admin-dash-grid' });
+
+      /* 待办审批 */
+      var todo = U.el('section', { class: 'card' });
+      todo.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('h2', { class: 'card-title', text: '待办审批' }),
+        U.el('a', { class: 'card-link', href: 'admin-approvals.html', text: '全部 ' + pendingApprovals + ' 项' })
       ]));
-      var list = U.el('div', { class: 'todo-list' });
+      var todoBody = U.el('div', { class: 'card-body tight' });
 
-      d.pending.list.forEach(function (p) {
-        var overdue = p.waitedHours > 24;
-        list.appendChild(todo({
-          icon: 'user', cls: overdue ? 'danger' : '',
-          title: p.name + ' 的入职资料待审核',
-          sub: p.position + ' · 提交于 ' + U.fmtTime(p.submittedAt),
-          tag: overdue ? '已等待 ' + p.waitedHours + ' 小时' : '等待 ' + Math.max(p.waitedHours, 0) + ' 小时',
-          tagCls: overdue ? 'red' : 'muted',
+      (d.pending.list || []).slice(0, 2).forEach(function (p) {
+        var over = p.waitedHours > 24;
+        todoBody.appendChild(approval({
+          name: p.name, title: p.name + ' 的入职资料待审核',
+          meta: p.position + ' · 已等待 ' + Math.max(p.waitedHours, 0) + ' 小时',
+          tag: over ? '已超时' : '待审核', tagCls: over ? 'red' : 'amber',
           href: 'admin-staff-detail.html?id=' + p.id
         }));
       });
 
-      d.expiry.list.forEach(function (x) {
-        list.appendChild(todo({
-          icon: 'file', cls: x.state === 'expired' ? 'danger' : 'warn',
-          title: x.name + ' 的' + x.type + (x.state === 'expired' ? '已过期' : '即将到期'),
-          sub: x.position + ' · 有效期至 ' + U.fmtDate(x.date),
-          tag: x.state === 'expired' ? '已过期 ' + Math.abs(x.days) + ' 天' : '剩余 ' + x.days + ' 天',
-          tagCls: x.state === 'expired' ? 'red' : '',
-          href: 'admin-staff-detail.html?id=' + x.id
-        }));
-      });
-
-      if (!d.salary.published || d.salary.published < d.salary.total) {
-        list.appendChild(todo({
-          icon: 'money', cls: 'warn',
-          title: '本月薪资尚未整月发布',
-          sub: '已录入 ' + d.salary.entered + ' 人 / 共 ' + d.salary.total + ' 人，发布后员工端可见',
-          tag: '去处理',
-          href: 'admin-salary.html?month=' + d.month
-        }));
-      }
-      if (!d.score.published || d.score.published < d.score.total) {
-        list.appendChild(todo({
-          icon: 'star', cls: 'warn',
-          title: '本月量化分尚未完成',
-          sub: '已打分 ' + d.score.entered + ' 人 / 共 ' + d.score.total + ' 人',
-          tag: '去处理',
-          href: 'admin-score.html?month=' + d.month
-        }));
-      }
       if (d.leaves.pending) {
-        list.appendChild(todo({
-          icon: 'calendar', cls: '',
-          title: '有 ' + d.leaves.pending + ' 条排休申请待审批',
-          sub: d.leaves.cancel ? '另有 ' + d.leaves.cancel + ' 条取消申请待确认' : '通过后自动计入当月已休天数',
-          tag: '去审批',
-          href: 'admin-leave.html?month=' + d.month
+        todoBody.appendChild(approval({
+          name: '休', title: '有 ' + d.leaves.pending + ' 条排休申请待审批',
+          meta: d.leaves.cancel ? '另有 ' + d.leaves.cancel + ' 条取消申请待确认' : '通过后自动计入当月已休天数',
+          tag: '待处理', tagCls: 'red',
+          href: 'admin-approvals.html'
         }));
       }
-      var isSuper = Auth.isSuper && Auth.isSuper();
-      d.corrections.list.forEach(function (c) {
-        if (c.superOnly && !isSuper) return;
-        list.appendChild(todo({
-          icon: 'edit', cls: '',
-          title: c.staffName + ' 申请更正' + c.fieldLabel,
-          sub: '更正为 ' + c.newValue + ' · ' + U.fmtTime(c.createdAt),
-          tag: '去处理',
+
+      corrections.slice(0, 1).forEach(function (c) {
+        todoBody.appendChild(approval({
+          name: c.staffName || '更', title: (c.staffName || '员工') + ' 申请更正' + (c.fieldLabel || '资料'),
+          meta: '更正为 ' + (c.newValue || '—') + ' · ' + U.fmtTime(c.createdAt),
+          tag: '待处理', tagCls: 'red',
           href: 'admin-staff-detail.html?id=' + c.staffId
         }));
       });
 
-      if (!list.children.length) {
-        list.appendChild(UI.emptyState({
-          icon: 'check', title: '暂无待办事项', desc: '所有档案、证件与数据均已处理完毕。'
+      if (!todoBody.children.length) {
+        todoBody.appendChild(UI.emptyState({
+          icon: 'check', title: '暂无待办', desc: '档案、审批与数据都已处理完毕。'
         }));
       }
-      todoCard.appendChild(list);
-      box.appendChild(todoCard);
+      todo.appendChild(todoBody);
+      grid.appendChild(todo);
 
-      /* 快捷入口 */
-      var quickCard = U.el('div', { class: 'card' });
-      quickCard.appendChild(U.el('div', { class: 'card-head' }, [U.el('div', { class: 'card-title', text: '快捷入口' })]));
-      var qbody = U.el('div', { class: 'card-body' });
-      var qgrid = U.el('div', { class: 'quick-grid' }, [
-        quickItem('users', '员工档案列表', 'admin-staff.html'),
-        quickItem('money', '薪资录入与发布', 'admin-salary.html'),
-        quickItem('star', '量化分打分', 'admin-score.html'),
-        quickItem('calendar', '排休审批', 'admin-leave.html'),
-        quickItem('clipboard', '考勤与月休台账', 'admin-attendance.html')
+      var side = U.el('div', { class: 'admin-dash-side' });
+
+      /* 快捷管理 */
+      var quick = U.el('section', { class: 'card' });
+      quick.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('h2', { class: 'card-title', text: '快捷管理' }),
+        U.el('a', { class: 'card-link', href: 'admin-more.html', text: '更多' })
+      ]));
+      var qbody = U.el('div', { class: 'card-body tight' });
+      var qgrid = U.el('div', { class: 'quick-grid admin-quick' }, [
+        quickItem('users', '员工档案', 'admin-staff.html'),
+        quickItem('check', '审批中心', 'admin-approvals.html'),
+        quickItem('clipboard', '任务管理', 'admin-tasks.html'),
+        quickItem('money', '薪资管理', 'admin-salary.html'),
+        quickItem('star', '量化分', 'admin-score.html'),
+        quickItem('bell', '通知管理', 'admin-notices.html')
       ]);
-      if (ses.role === 'superadmin') qgrid.appendChild(quickItem('settings', '系统设置与备份', 'admin-settings.html'));
+      if (isSuper) qgrid.appendChild(quickItem('settings', '系统设置', 'admin-settings.html'));
       qbody.appendChild(qgrid);
-      quickCard.appendChild(qbody);
-      box.appendChild(quickCard);
+      quick.appendChild(qbody);
+      side.appendChild(quick);
 
+      /* 门店风险 */
+      var risk = U.el('section', { class: 'card' });
+      risk.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('h2', { class: 'card-title', text: '门店风险' }),
+        U.el('span', { class: 'card-link', text: risks + ' 项' })
+      ]));
+      var rbody = U.el('div', { class: 'card-body tight' });
+      (d.expiry.list || []).slice(0, 2).forEach(function (x) {
+        rbody.appendChild(riskRow({
+          icon: 'shield', title: x.name + ' 的' + x.type + (x.state === 'expired' ? '已过期' : '即将到期'),
+          sub: x.state === 'expired' ? '已过期 ' + Math.abs(x.days) + ' 天' : '剩余 ' + x.days + ' 天',
+          tag: x.state === 'expired' ? '过期' : '临期',
+          cls: x.state === 'expired' ? 'red' : 'amber',
+          href: 'admin-staff-detail.html?id=' + x.id
+        }));
+      });
+      if (d.salary.published < d.salary.total) {
+        rbody.appendChild(riskRow({
+          icon: 'money', title: '本月薪资尚未整月发布',
+          sub: '已录入 ' + d.salary.entered + ' / ' + d.salary.total + ' 人',
+          tag: '待发布', cls: 'blue', href: 'admin-salary.html?month=' + d.month
+        }));
+      }
+      if (d.score.published < d.score.total) {
+        rbody.appendChild(riskRow({
+          icon: 'star', title: '本月量化分尚未完成',
+          sub: '已打分 ' + d.score.entered + ' / ' + d.score.total + ' 人',
+          tag: '待发布', cls: 'blue', href: 'admin-score.html?month=' + d.month
+        }));
+      }
+      if (!rbody.children.length) {
+        rbody.appendChild(UI.emptyState({ icon: 'check', title: '暂无风险', desc: '当前没有需要提醒的证件或数据。' }));
+      }
+      risk.appendChild(rbody);
+      side.appendChild(risk);
+      grid.appendChild(side);
+      box.appendChild(grid);
+      box.appendChild(certSummary(d.certificates));
       return box;
     }
 
-    function todoCount(d) {
-      var isSuper = Auth.isSuper && Auth.isSuper();
-      var correctionCount = (d.corrections.list || []).filter(function (c) { return isSuper || !c.superOnly; }).length;
-      return d.pending.count + d.expiry.list.length + (d.salary.published < d.salary.total ? 1 : 0) +
-        (d.score.published < d.score.total ? 1 : 0) + d.leaves.pending + correctionCount;
+    /* 证书获得统计与未获得名单 */
+    function certSummary(c) {
+      if (!c) return U.el('span');
+      var card = U.el('section', { class: 'card' });
+      card.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('h2', { class: 'card-title', text: '证书获得情况' }),
+        U.el('a', { class: 'card-link', href: 'admin-staff.html', text: '共 ' + c.total + ' 本' })
+      ]));
+      var body = U.el('div', { class: 'card-body' });
+
+      var stats = U.el('div', { class: 'flex gap-8 wrap', style: { marginBottom: '10px' } });
+      [['岗位证书', c.post], ['进阶证书', c.advanced], ['其他证书', c.other]].forEach(function (x) {
+        stats.appendChild(UI.badge(x[0] + ' ' + x[1] + ' 本', 'muted'));
+      });
+      body.appendChild(stats);
+
+      var missing = c.missing || [];
+      if (!missing.length) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '所有在职员工均已获得证书。' }));
+      } else {
+        body.appendChild(U.el('div', { class: 'small', style: { marginBottom: '6px' } }, [
+          U.el('strong', { text: '未获得证书 ' + missing.length + ' 人' }),
+          U.el('span', { class: 'muted', text: '（共 ' + c.staffTotal + ' 名在职员工，' + c.staffWith + ' 人已有证书）' })
+        ]));
+        var names = U.el('div', { class: 'flex gap-8 wrap' });
+        missing.slice(0, 20).forEach(function (m) {
+          names.appendChild(U.el('a', {
+            class: 'link small', href: 'admin-staff-detail.html?id=' + m.id,
+            text: (m.name || '') + (m.position ? '（' + m.position + '）' : '')
+          }));
+        });
+        if (missing.length > 20) names.appendChild(U.el('span', { class: 'small muted', text: '等 ' + missing.length + ' 人' }));
+        body.appendChild(names);
+      }
+      card.appendChild(body);
+      return card;
     }
 
-    function statCard(o) {
-      return U.el('a', { class: 'stat-card ' + (o.cls || ''), href: o.href }, [
-        U.el('div', { class: 'stat-label', text: o.label }),
-        U.el('div', { class: 'stat-value' }, [
-          U.el('span', { text: String(o.value) }),
-          U.el('small', { text: o.unit || '' })
+    function kpi(o) {
+      return U.el('a', { class: 'admin-kpi ' + (o.cls || ''), href: o.href }, [
+        U.el('div', { class: 'admin-kpi-top' }, [
+          U.el('span', { class: 'admin-kpi-icon', html: UI.icon(o.icon, 18) }),
+          U.el('span', { class: 'admin-kpi-num' }, [
+            U.el('span', { text: String(o.value) }),
+            U.el('small', { text: o.unit || '' })
+          ])
         ]),
-        U.el('div', { class: 'stat-sub', text: o.sub })
+        U.el('div', { class: 'admin-kpi-label', text: o.label }),
+        U.el('div', { class: 'admin-kpi-sub', text: o.sub })
       ]);
     }
 
-    function todo(o) {
-      return U.el('a', { class: 'todo-item', href: o.href }, [
-        U.el('span', { class: 'todo-icon ' + (o.cls || ''), html: UI.icon(o.icon, 18) }),
-        U.el('div', { class: 'todo-main' }, [
-          U.el('div', { class: 'todo-title', text: o.title }),
-          U.el('div', { class: 'todo-sub', text: o.sub })
+    function approval(o) {
+      return U.el('div', { class: 'admin-approval' }, [
+        U.el('div', { class: 'admin-approval-top' }, [
+          U.el('span', { class: 'admin-approval-avatar', text: (o.name || '?').slice(0, 1) }),
+          U.el('div', { class: 'admin-approval-main' }, [
+            U.el('strong', { text: o.title }),
+            U.el('span', { text: o.meta })
+          ]),
+          U.el('span', { class: 'tag ' + (o.tagCls || ''), text: o.tag })
         ]),
-        U.el('span', { class: 'todo-tag ' + (o.tagCls || ''), text: o.tag })
+        U.el('div', { class: 'admin-approval-acts' }, [
+          U.el('a', { class: 'admin-mini-btn primary', href: o.href, text: '去处理' })
+        ])
       ]);
     }
 
     function quickItem(icon, label, href) {
-      return U.el('a', { class: 'quick-item', href: href }, [
-        U.el('span', { html: UI.icon(icon, 18) }),
-        U.el('span', { text: label })
+      return U.el('a', { class: 'icon-cell', href: href }, [
+        U.el('span', { class: 'icon-tile', html: UI.icon(icon, 20) }),
+        U.el('span', { class: 'icon-label', text: label })
+      ]);
+    }
+
+    function riskRow(o) {
+      return U.el('a', { class: 'admin-risk-row', href: o.href }, [
+        U.el('span', { class: 'admin-risk-ico', html: UI.icon(o.icon, 16) }),
+        U.el('div', { class: 'admin-risk-main' }, [
+          U.el('strong', { text: o.title }),
+          U.el('span', { text: o.sub })
+        ]),
+        U.el('span', { class: 'tag ' + (o.cls || ''), text: o.tag })
       ]);
     }
   };

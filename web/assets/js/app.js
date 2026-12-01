@@ -34,7 +34,7 @@
 
   function migrationHint(e) {
     if (e && (e.code === 'SERVER_ERROR' || e.code === 'BAD_RESPONSE' || e.status >= 500)) {
-      return '\n\n若刚更新过代码，通常是数据库缺少后续新增的表。请先执行 web/schema.sql 中缺失的建表语句（feedbacks、feedback_replies、birthday_greetings、task_kinds、expiry_* 等），再刷新本页。';
+      return '\n\n若刚更新过代码，通常是数据库缺少新表或字段。请按错误提示执行 web/migrations/ 下对应的迁移脚本（或重新执行 schema.sql），再刷新本页；详细原因请查看 PHP 错误日志。';
     }
     return '';
   }

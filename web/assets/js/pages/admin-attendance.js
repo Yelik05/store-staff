@@ -14,11 +14,6 @@
         html: UI.icon('upload', 15) + '<span>导入考勤日报</span>',
         onclick: function () { ImportFlow.pick('attendance', load); }
       }));
-      headActions.appendChild(U.el('button', {
-        class: 'btn btn-ghost btn-sm', type: 'button',
-        html: UI.icon('upload', 15) + '<span>导入薪资</span>',
-        onclick: function () { ImportFlow.pick('salary', load); }
-      }));
     }
     headActions.appendChild(U.el('a', { class: 'btn btn-ghost btn-sm', href: 'admin-leave.html?month=' + state.month, text: '排休审批' }));
     var head = U.el('div', { class: 'page-head' }, [
@@ -47,7 +42,7 @@
     content.appendChild(card);
     content.appendChild(U.el('p', { class: 'small muted', style: { marginTop: '10px' }, text: '出勤天数与未休天数供薪资录入参考，本期不自动折算金额。应休天数调整会写入操作日志。' }));
 
-    Layout.adminShell({ title: '考勤与月休台账', active: 'admin-attendance' }, content);
+    Layout.adminShell({ title: '考勤台账', active: 'admin-attendance' }, content);
 
     function load() {
       listBox.innerHTML = '';

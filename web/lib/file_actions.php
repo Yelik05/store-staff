@@ -73,6 +73,18 @@ function api_file_upload($in)
                 throw new ApiException('图片格式与扩展名不一致，请重新选择');
             }
         }
+    } elseif ($type === 'inventory') {
+        /* 月底盘点导入：Excel / CSV，不超过 10MB */
+        if (!in_array($ext, array('xlsx', 'csv'), true)) {
+            throw new ApiException('盘点表仅支持 .xlsx 或 .csv 文件');
+        }
+        if ($size > 10 * 1024 * 1024) throw new ApiException('盘点表不能超过 10MB');
+        $fh = @fopen($f['tmp_name'], 'rb');
+        $head = $fh ? (string)fread($fh, 4) : '';
+        if ($fh) fclose($fh);
+        if ($ext === 'xlsx' && substr($head, 0, 2) !== 'PK') {
+            throw new ApiException('Excel 文件无法识别，请重新导出后再上传');
+        }
     } elseif ($type === 'healthCert') {
         if ($ext !== 'pdf' || $mime !== 'application/pdf') {
             throw new ApiException('健康证需为 PDF 文件且不超过 10MB');
@@ -101,7 +113,22 @@ function api_file_upload($in)
         }
     }
 
-    $dir = APP_ROOT . '/uploads/' . date('Y') . '/' . date('m');
+    /* 按业务类别分目录存放（旧文件仍保留在原来的 uploads/年/月 下） */
+    $catDirs = array(
+        'task' => 'task', 'certificate' => 'certificate', 'staff' => 'staff',
+        'reimburse' => 'reimburse', 'health' => 'health', 'foodSafety' => 'food-safety',
+        'inventory' => 'inventory', 'other' => 'other'
+    );
+    $typeCat = array(
+        'reimburse' => 'reimburse', 'healthVerify' => 'health',
+        'inventory' => 'inventory',
+        'healthCert' => 'staff', 'idFront' => 'staff', 'idBack' => 'staff', 'photo' => 'staff', 'rookieCert' => 'staff'
+    );
+    $category = isset($in['category']) ? (string)$in['category'] : '';
+    if (!isset($catDirs[$category])) $category = isset($typeCat[$type]) ? $typeCat[$type] : 'other';
+    $catDir = $catDirs[$category];
+
+    $dir = APP_ROOT . '/uploads/' . $catDir . '/' . date('Y') . '/' . date('m');
     if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
         throw new ApiException('上传目录不可写，请检查 uploads 目录权限', 'UPLOAD_DIR', 500);
     }
@@ -115,7 +142,7 @@ function api_file_upload($in)
     }
     @chmod($target, 0644);
 
-    $key = date('Y') . '/' . date('m') . '/' . $filename;
+    $key = $catDir . '/' . date('Y') . '/' . date('m') . '/' . $filename;
     $st = db()->prepare('INSERT INTO files (file_key, original_name, mime, size, uploaded_by, created_at) VALUES (?,?,?,?,?,?)');
     $st->execute(array(
         $key, str_limit($name, 160), $mime, $size,

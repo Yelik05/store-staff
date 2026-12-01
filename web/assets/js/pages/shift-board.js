@@ -43,8 +43,8 @@
     return row.recs.reduce(function (n, r) { return n + Math.max(0, r.endMin - r.startMin); }, 0);
   }
 
-  window.Pages['shift-board'] = function () {
-    var main = Layout.staffShell({ title: '排班表', back: 'profile.html', hideNav: true, active: 'profile' }, UI.skeleton(2));
+  /* 可嵌入任意容器：排班页内嵌 / 独立页共用同一套逻辑 */
+  function mountShiftBoard(main) {
     (function () {
       var slot = document.querySelector('.birthday-slot');
       if (slot && slot.parentNode) slot.parentNode.removeChild(slot);
@@ -353,16 +353,16 @@
         });
       });
 
-      var body = U.el('div', {}, [
+      var body = U.el('div', { class: 'form-stack' }, [
         U.el('div', { class: 'sb-editor-head' }, [
           U.el('strong', { text: row.name }),
           U.el('span', { class: 'sb-editor-time', text: minText(rec.startMin) + ' – ' + minText(rec.endMin) })
         ]),
         U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: '岗位' }), stationSel
+          U.el('span', { class: 'field-label', text: '岗位' }), stationSel
         ]),
         U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: '低峰任务' }), taskIn, dl,
+          U.el('span', { class: 'field-label', text: '低峰任务' }), taskIn, dl,
           U.el('div', { class: 'hint', text: '沿用现有低峰任务，可直接选择或输入；留空表示不安排。' })
         ]),
         U.el('div', { class: 'sb-editor-extra' }, [deleteBtn, clearBtn])
@@ -512,5 +512,11 @@
         go();
       }
     }
+  }
+
+  window.ShiftBoard = { mount: mountShiftBoard };
+  window.Pages['shift-board'] = function () {
+    var main = Layout.staffShell({ title: '排班表', back: 'profile.html', hideNav: true, active: 'profile' }, UI.skeleton(2));
+    mountShiftBoard(main);
   };
 })();

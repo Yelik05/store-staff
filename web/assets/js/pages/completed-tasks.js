@@ -35,7 +35,7 @@
       ]);
       wrap.appendChild(head);
 
-      var bar = U.el('div', { class: 'card', style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px', marginBottom: '12px', flexWrap: 'wrap' } });
+      var bar = U.el('div', { class: 'card filter-bar', style: { marginBottom: '12px' } });
       bar.appendChild(U.el('span', { class: 'small muted', text: '日期' }));
       var dateInput = U.el('input', { class: 'input', type: 'date', value: state.date, style: { maxWidth: '170px' } });
       dateInput.addEventListener('change', function () { load(this.value); });
@@ -76,64 +76,46 @@
         ]),
         U.el('span', { class: 'small muted', text: hint })
       ]));
-      var body = U.el('div', { class: 'card-body' });
-      list.forEach(function (t, i) {
-        body.appendChild(item(t, i < list.length - 1));
+      list.forEach(function (t) {
+        card.appendChild(item(t));
       });
-      card.appendChild(body);
       return card;
     }
 
-    function item(t, border) {
-      var row = U.el('div', {
-        style: {
-          display: 'flex', alignItems: 'center', gap: '10px',
-          paddingBottom: border ? '10px' : '0', marginBottom: border ? '10px' : '0',
-          borderBottom: border ? '1px solid var(--line)' : '0'
-        }
-      });
-      var left = U.el('div', { style: { flex: '1 1 auto', minWidth: '0' } });
-      left.appendChild(U.el('div', {
-        style: { fontSize: '15px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        text: t.title
-      }));
-      var meta = [U.el('span', { class: 'muted', text: '期间 ' + U.fmtDate(t.periodDate) })];
-      if (t.groupTitle) meta.push(U.el('span', { class: 'muted', text: '分组：' + t.groupTitle }));
-      if (t.completionMode === 'confirm') meta.push(U.el('span', { class: 'muted', text: '仅需确认' }));
-      if (t.deadlineText) meta.push(U.el('span', { class: 'muted', text: '截止 ' + String(t.deadlineText).slice(5) }));
-      if (t.submitterName) meta.push(U.el('span', { class: 'muted', text: '提交：' + t.submitterName }));
-      var statusLine = U.el('div', { style: { marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, [
+    function item(t) {
+      var left = U.el('div', { class: 'data-row-main' });
+      left.appendChild(U.el('div', { class: 'data-row-title', text: t.title }));
+      var statusLine = U.el('div', { class: 'chip-line', style: { marginTop: '4px' } }, [
         UI.badge(t.statusLabel, t.status === 'approved' ? 'success' : 'info')
       ]);
-      meta.forEach(function (m) { statusLine.appendChild(m); });
+      var meta = ['期间 ' + U.fmtDate(t.periodDate)];
+      if (t.groupTitle) meta.push('分组：' + t.groupTitle);
+      if (t.completionMode === 'confirm') meta.push('点击完成');
+      if (t.deadlineText) meta.push('截止 ' + String(t.deadlineText).slice(5));
+      if (t.submitterName) meta.push('提交：' + t.submitterName);
+      statusLine.appendChild(U.el('span', { class: 'small muted', text: meta.join(' · ') }));
       left.appendChild(statusLine);
       if (t.status === 'approved' && t.reviewedAt) {
-        left.appendChild(U.el('div', { class: 'small muted', style: { marginTop: '2px' }, text: '审核：' + (t.reviewedBy || '管理组') + ' · ' + U.fmtTime(t.reviewedAt) }));
+        left.appendChild(U.el('div', { class: 'data-row-meta', text: '审核：' + (t.reviewedBy || '管理组') + ' · ' + U.fmtTime(t.reviewedAt) }));
       }
       if (t.sampleImages && t.sampleImages.length) left.appendChild(sampleThumbs(t.sampleImages, t.title));
       if (t.images && t.images.length) left.appendChild(thumbs(t.images, t.title));
-      row.appendChild(left);
 
-      var right = U.el('div', { style: { flex: '0 0 auto', textAlign: 'right' } });
-      if (t.submittedAt) right.appendChild(U.el('div', { class: 'small muted', text: U.fmtTime(t.submittedAt) }));
-      row.appendChild(right);
-      return row;
+      var right = U.el('div', { class: 'data-row-actions' });
+      if (t.submittedAt) right.appendChild(U.el('span', { class: 'small muted nowrap', text: U.fmtTime(t.submittedAt) }));
+
+      return U.el('div', { class: 'data-row' }, [left, right]);
     }
 
     /* 拍摄示例图：横向排列，点击放大（已完成期次同样可查看） */
     function sampleThumbs(images, title) {
       var box = U.el('div', {
-        style: { display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', overflowX: 'auto', paddingBottom: '2px' }
+        class: 'chip-line',
+        style: { marginTop: '6px', flexWrap: 'nowrap', overflowX: 'auto', paddingBottom: '2px' }
       });
-      box.appendChild(U.el('span', { class: 'small muted', style: { flex: '0 0 auto' }, text: '拍摄示例' }));
+      box.appendChild(U.el('span', { class: 'small muted nowrap', text: '拍摄示例' }));
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '拍摄示例',
-          style: {
-            width: '46px', height: '46px', flex: '0 0 auto', objectFit: 'cover',
-            borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer'
-          }
-        });
+        var img = U.el('img', { alt: '拍摄示例', class: 'thumb-52', style: { width: '46px', height: '46px', flex: '0 0 auto' } });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {
@@ -146,12 +128,9 @@
     }
 
     function thumbs(images, title) {
-      var box = U.el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' } });
+      var box = U.el('div', { class: 'chip-line', style: { marginTop: '6px' } });
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '返图',
-          style: { width: '46px', height: '46px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer' }
-        });
+        var img = U.el('img', { alt: '返图', class: 'thumb-52', style: { width: '46px', height: '46px' } });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {

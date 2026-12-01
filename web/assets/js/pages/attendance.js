@@ -120,7 +120,7 @@
       box.appendChild(infoRow('工时', U.round2(seg.actualHours || 0) + ' 小时'));
       var tags = seg.tags || [];
       if (tags.length) {
-        var row = U.el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' } });
+        var row = U.el('div', { class: 'chip-line', style: { marginTop: '6px' } });
         tags.forEach(function (t) { row.appendChild(UI.badge(t.text, t.cls)); });
         box.appendChild(row);
       }

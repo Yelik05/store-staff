@@ -21,7 +21,14 @@
     dailyShifts: []
   };
 
-  function getSessionRaw() {
+  /* 本页内存中的登录态：服务端 bootstrap 每次都会返回，不依赖浏览器本地存储。
+   * 部分设备（无痕模式、内嵌 WebView、禁用站点数据）localStorage 写入会失败，
+   * 只靠本地存储会导致登录后被反复弹回登录页。 */
+  var memorySession = null;
+  /* 本页是否已拿到服务端结论；已拿到后不再回读本地存储，避免服务端已退出登录时被旧缓存“复活” */
+  var memoryReady = false;
+
+  function readStoredSession() {
     var raw = null, from = '';
     try {
       raw = localStorage.getItem(SESSION_LS);
@@ -37,7 +44,16 @@
     return s;
   }
 
+  function getSessionRaw() {
+    if (memoryReady) return memorySession;
+    var s = readStoredSession();
+    if (s) memorySession = s;
+    return s;
+  }
+
   function clearSession() {
+    memorySession = null;
+    memoryReady = true;
     try {
       localStorage.removeItem(SESSION_LS);
       sessionStorage.removeItem(SESSION_SS);
@@ -93,19 +109,18 @@
 
   var Auth = {
     current: function () {
-      var s = getSessionRaw();
-      if (!s) return null;
-      if (s.expiresAt && new Date(s.expiresAt).getTime() < Date.now()) { clearSession(); return null; }
-      return s;
+      /* 本地存储中的旧会话在读取时已做过期判断；内存中的会话来自服务端本次响应，直接信任 */
+      return getSessionRaw();
     },
 
     setSession: function (s) {
       clearSession();
-      if (!s) return null;
+      if (!s || !s.token) return null;
+      memorySession = s;
       try {
         if (s.expiresAt) localStorage.setItem(SESSION_LS, JSON.stringify(s));
         else sessionStorage.setItem(SESSION_SS, JSON.stringify(s));
-      } catch (e) { /* ignore */ }
+      } catch (e) { /* 本地存储不可用时仅保留内存登录态 */ }
       return s;
     },
 

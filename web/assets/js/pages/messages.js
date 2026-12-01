@@ -198,9 +198,7 @@
 
     /* 底部分页条：显示当前页 / 总页数 */
     function pager(page, totalPages, total, onGo) {
-      var wrap = U.el('div', {
-        style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '10px 0 2px' }
-      });
+      var wrap = U.el('div', { class: 'pager' });
       wrap.appendChild(U.el('button', {
         class: 'btn btn-ghost btn-sm', type: 'button', text: '上一页', disabled: page <= 1,
         onclick: function () { if (page > 1) onGo(page - 1); }
@@ -306,27 +304,31 @@
         }));
         return;
       }
+      var listCard = U.el('div', { class: 'card' });
       list.forEach(function (n) {
-        var card = U.el('div', { class: 'card notice-card', style: { marginBottom: '10px', cursor: 'pointer' } });
-        card.appendChild(U.el('div', { class: 'card-body' }, [
-          U.el('div', { class: 'flex-between', style: { gap: '8px', alignItems: 'flex-start' } }, [
-            U.el('div', { style: { minWidth: '0' } }, [
-              U.el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '4px' } }, [
-                n.pinned ? UI.badge('置顶', 'warn') : null,
-                n.important ? UI.badge('重要', 'danger') : null,
-                UI.badge(n.category, 'info')
-              ]),
-              U.el('div', { class: 'strong', style: { fontSize: '15px' }, text: n.title }),
-              U.el('div', { class: 'small muted', style: { marginTop: '4px' }, text: n.publisher + ' · ' + U.fmtTime(n.publishedAt || n.createdAt) })
+        var row = U.el('div', {
+          class: 'data-row data-row-link', role: 'button', tabindex: '0'
+        }, [
+          U.el('div', { class: 'data-row-main' }, [
+            U.el('div', { class: 'chip-line', style: { marginBottom: '4px' } }, [
+              n.pinned ? UI.badge('置顶', 'warn') : null,
+              n.important ? UI.badge('重要', 'danger') : null,
+              UI.badge(n.category, 'info')
             ]),
-            n.read
-              ? UI.badge('已了解', 'success')
-              : U.el('span', { class: 'badge badge-danger', style: { flex: 'none' }, text: '未了解' })
+            U.el('div', { class: 'data-row-title', text: n.title }),
+            U.el('div', { class: 'data-row-meta', text: n.publisher + ' · ' + U.fmtTime(n.publishedAt || n.createdAt) })
+          ]),
+          U.el('div', { class: 'data-row-actions' }, [
+            n.read ? UI.badge('已了解', 'success') : U.el('span', { class: 'badge badge-danger', text: '未了解' })
           ])
-        ]));
-        card.addEventListener('click', function () { openNoticeDetail(n.id); });
-        main.appendChild(card);
+        ]);
+        row.addEventListener('click', function () { openNoticeDetail(n.id); });
+        row.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNoticeDetail(n.id); }
+        });
+        listCard.appendChild(row);
       });
+      main.appendChild(listCard);
       main.appendChild(pager(state.noticePage, state.noticeTotalPages, state.noticeTotal, function (p) {
         state.noticePage = p;
         loadNotices(state.noticeCat, p);
@@ -423,11 +425,13 @@
         var threads = state.threads.slice().sort(function (a, b) { return String(b.lastAt).localeCompare(String(a.lastAt)); });
         if (!threads.length) {
           main.appendChild(UI.emptyState({
-            icon: 'bell', title: '暂无消息', desc: '暂无私信会话。可在门店通讯录中给同事发消息。'
+            icon: 'bell', title: '暂无消息', desc: '暂无私信会话。可在门店人员中给同事发消息。'
           }));
           return;
         }
-        threads.forEach(function (t) { main.appendChild(threadCard(t)); });
+        var threadCardBox = U.el('div', { class: 'card' });
+        threads.forEach(function (t) { threadCardBox.appendChild(threadCard(t)); });
+        main.appendChild(threadCardBox);
         main.appendChild(U.el('p', {
           class: 'small muted text-center', style: { marginTop: '8px' },
           text: '私信会话共 ' + threads.length + ' 个，数量较少不分页。'
@@ -449,7 +453,9 @@
         return;
       }
 
-      items.forEach(function (m) { main.appendChild(messageCard(m)); });
+      var msgCardBox = U.el('div', { class: 'card' });
+      items.forEach(function (m) { msgCardBox.appendChild(messageCard(m)); });
+      main.appendChild(msgCardBox);
       main.appendChild(pager(state.msgPage, state.msgTotalPages, state.msgTotal, function (p) {
         state.msgPage = p;
         loadMessages();
@@ -457,43 +463,43 @@
     }
 
     function threadCard(t) {
-      var card = U.el('div', { class: 'card', style: { marginBottom: '10px', cursor: 'pointer' } });
-      card.appendChild(U.el('div', { class: 'card-body', style: { display: 'flex', alignItems: 'center', gap: '10px' } }, [
+      var row = U.el('div', { class: 'data-row data-row-link', role: 'button', tabindex: '0' }, [
         UI.userAvatar(t.peerName, t.peerAvatar, 'avatar-sm'),
-        U.el('div', { style: { flex: '1', minWidth: '0' } }, [
-          U.el('div', { class: 'flex-between', style: { gap: '8px' } }, [
-            U.el('span', { class: 'strong', text: t.peerName }),
-            U.el('span', { class: 'small muted', style: { flex: 'none' }, text: U.fmtTime(t.lastAt) })
+        U.el('div', { class: 'data-row-main' }, [
+          U.el('div', { class: 'data-row-title' }, [
+            U.el('span', { text: t.peerName }),
+            U.el('span', { class: 'small muted', text: U.fmtTime(t.lastAt) })
           ]),
-          U.el('div', {
-            class: 'small muted',
-            style: { marginTop: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            text: (t.lastIsMine ? '我：' : '') + (t.lastText || '')
-          })
+          U.el('div', { class: 'data-row-meta', text: (t.lastIsMine ? '我：' : '') + (t.lastText || '') })
         ]),
-        t.unread ? U.el('span', { class: 'badge badge-danger', style: { flex: 'none' }, text: String(t.unread) }) : null
-      ]));
-      card.addEventListener('click', function () { openThread(t); });
-      return card;
+        t.unread ? U.el('div', { class: 'data-row-actions' }, [
+          U.el('span', { class: 'badge badge-danger', text: String(t.unread) })
+        ]) : null
+      ]);
+      row.addEventListener('click', function () { openThread(t); });
+      row.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openThread(t); }
+      });
+      return row;
     }
 
     function messageCard(m) {
-      var card = U.el('div', { class: 'card', style: { marginBottom: '10px', cursor: 'pointer' } });
-      card.appendChild(U.el('div', { class: 'card-body' }, [
-        U.el('div', { class: 'flex-between', style: { gap: '8px', alignItems: 'flex-start' } }, [
-          U.el('div', { style: { minWidth: '0' } }, [
-            U.el('div', { class: 'strong', style: { fontSize: '14.5px' } }, [
-              m.read ? null : U.el('span', { style: { display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: 'var(--danger)', marginRight: '6px', verticalAlign: 'middle' } }),
-              U.el('span', { text: m.title })
-            ]),
-            m.body ? U.el('div', { class: 'small muted', style: { marginTop: '4px', lineHeight: '1.6', whiteSpace: 'pre-wrap' }, text: m.body }) : null,
-            U.el('div', { class: 'small muted', style: { marginTop: '6px' }, text: U.fmtTime(m.createdAt) })
+      var row = U.el('div', { class: 'data-row data-row-link', role: 'button', tabindex: '0' }, [
+        U.el('div', { class: 'data-row-main' }, [
+          U.el('div', { class: 'data-row-title' }, [
+            m.read ? null : U.el('span', { class: 'dot', style: { background: 'var(--danger)' } }),
+            U.el('span', { text: m.title })
           ]),
-          sourceBadge(m)
-        ])
-      ]));
-      card.addEventListener('click', function () { openMessage(m); });
-      return card;
+          m.body ? U.el('div', { class: 'data-row-note', text: m.body }) : null,
+          U.el('div', { class: 'data-row-meta', text: U.fmtTime(m.createdAt) })
+        ]),
+        U.el('div', { class: 'data-row-actions' }, [sourceBadge(m)])
+      ]);
+      row.addEventListener('click', function () { openMessage(m); });
+      row.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMessage(m); }
+      });
+      return row;
     }
 
     function sourceBadge(m) {

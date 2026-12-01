@@ -53,7 +53,7 @@
         ])
       ]));
 
-      var bar = U.el('div', { class: 'card', style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px', marginBottom: '12px', flexWrap: 'wrap' } });
+      var bar = U.el('div', { class: 'card filter-bar', style: { marginBottom: '12px' } });
       bar.appendChild(U.el('span', { class: 'small muted', text: '日期' }));
       var dateInput = U.el('input', { class: 'input', type: 'date', value: state.date, style: { maxWidth: '170px' } });
       dateInput.addEventListener('change', function () {
@@ -100,52 +100,39 @@
         ]),
         U.el('span', { class: 'small muted', text: '已逾期，仍可补交' })
       ]));
-      var body = U.el('div', { class: 'card-body' });
-      list.forEach(function (t, i) { body.appendChild(item(t, i < list.length - 1)); });
-      card.appendChild(body);
+      list.forEach(function (t) { card.appendChild(item(t)); });
       return card;
     }
 
-    function item(t, border) {
-      var row = U.el('div', {
-        style: {
-          display: 'flex', alignItems: 'center', gap: '10px',
-          paddingBottom: border ? '10px' : '0', marginBottom: border ? '10px' : '0',
-          borderBottom: border ? '1px solid var(--line)' : '0'
-        }
-      });
-      var left = U.el('div', { style: { flex: '1 1 auto', minWidth: '0' } });
-      left.appendChild(U.el('div', {
-        style: { fontSize: '15px', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        text: t.title
-      }));
-      var meta = [];
-      if (t.groupTitle) meta.push(U.el('span', { class: 'muted', text: '分组：' + t.groupTitle }));
-      if (t.completionMode === 'confirm') meta.push(U.el('span', { class: 'muted', text: '仅需确认' }));
-      if (t.deadlineText) meta.push(U.el('span', { class: 'muted', text: '截止 ' + String(t.deadlineText).slice(5) }));
-      if (t.assigneeId) meta.push(U.el('span', { class: 'muted', text: '指派：' + (t.assigneeDisplayName || t.assigneeName || '同事') }));
-      else meta.push(U.el('span', { class: 'muted', text: '公共任务' }));
-      var statusLine = U.el('div', { style: { marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, [
+    function item(t) {
+      var left = U.el('div', { class: 'data-row-main' });
+      left.appendChild(U.el('div', { class: 'data-row-title', text: t.title }));
+      var statusLine = U.el('div', { class: 'chip-line', style: { marginTop: '4px' } }, [
         UI.badge('已逾期', 'danger')
       ]);
       if (t.kindId && t.kindId !== 'sys') {
         statusLine.appendChild(UI.badge(t.kindName || '类型', 'info'));
       }
-      meta.forEach(function (m) { statusLine.appendChild(m); });
+      var meta = [];
+      if (t.groupTitle) meta.push('分组：' + t.groupTitle);
+      if (t.completionMode === 'confirm') meta.push('点击完成');
+      if (t.deadlineText) meta.push('截止 ' + String(t.deadlineText).slice(5));
+      if (t.assigneeId) meta.push('指派：' + (t.assigneeDisplayName || t.assigneeName || '同事'));
+      else meta.push('公共任务');
+      statusLine.appendChild(U.el('span', { class: 'small muted', text: meta.join(' · ') }));
       left.appendChild(statusLine);
       if (t.sampleImages && t.sampleImages.length) left.appendChild(sampleThumbs(t.sampleImages, t.title));
       if (t.images && t.images.length) left.appendChild(thumbs(t.images, t.title));
-      row.appendChild(left);
 
-      var right = U.el('div', { style: { flex: '0 0 auto' } });
       var confirmMode = t.completionMode === 'confirm';
-      right.appendChild(U.el('button', {
-        class: 'btn btn-primary btn-sm', type: 'button',
-        text: confirmMode ? '标记完成' : '补交返图',
-        onclick: function () { confirmMode ? finishConfirm(t) : openSubmit(t); }
-      }));
-      row.appendChild(right);
-      return row;
+      var right = U.el('div', { class: 'data-row-actions' }, [
+        U.el('button', {
+          class: 'btn btn-primary btn-sm', type: 'button',
+          text: confirmMode ? '标记完成' : '补交返图',
+          onclick: function () { confirmMode ? finishConfirm(t) : openSubmit(t); }
+        })
+      ]);
+      return U.el('div', { class: 'data-row' }, [left, right]);
     }
 
     function finishConfirm(t) {
@@ -190,7 +177,7 @@
         files.forEach(function (file) {
           chain = chain.then(function () {
             if (keys.length >= 9) return null;
-            return api.uploadFile(file, 'photo').then(function (res) {
+            return api.uploadFile(file, 'photo', 'task').then(function (res) {
               if (!res || !res.key) return null;
               keys.push(res.key);
               preview.appendChild(U.el('img', { src: res.url, alt: '返图', style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '6px' } }));
@@ -231,17 +218,12 @@
     /* 拍摄示例图：横向排列，点击放大 */
     function sampleThumbs(images, title) {
       var box = U.el('div', {
-        style: { display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', overflowX: 'auto', paddingBottom: '2px' }
+        class: 'chip-line',
+        style: { marginTop: '6px', flexWrap: 'nowrap', overflowX: 'auto', paddingBottom: '2px' }
       });
-      box.appendChild(U.el('span', { class: 'small muted', style: { flex: '0 0 auto' }, text: '拍摄示例' }));
+      box.appendChild(U.el('span', { class: 'small muted nowrap', text: '拍摄示例' }));
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '拍摄示例',
-          style: {
-            width: '46px', height: '46px', flex: '0 0 auto', objectFit: 'cover',
-            borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer'
-          }
-        });
+        var img = U.el('img', { alt: '拍摄示例', class: 'thumb-52', style: { width: '46px', height: '46px', flex: '0 0 auto' } });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {
@@ -254,12 +236,9 @@
     }
 
     function thumbs(images, title) {
-      var box = U.el('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' } });
+      var box = U.el('div', { class: 'chip-line', style: { marginTop: '6px' } });
       images.forEach(function (key, i) {
-        var img = U.el('img', {
-          alt: '返图',
-          style: { width: '46px', height: '46px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--line)', cursor: 'pointer' }
-        });
+        var img = U.el('img', { alt: '返图', class: 'thumb-52', style: { width: '46px', height: '46px' } });
         api.getFileUrl(key).then(function (url) { if (url) img.src = url; });
         img.addEventListener('click', function () {
           api.getFileUrl(key).then(function (url) {

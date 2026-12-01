@@ -11,7 +11,7 @@
     var isSuper = Auth.isSuper && Auth.isSuper();
     var state = { month: U.curMonth(), data: null };
     var main = Layout.staffShell({
-      title: isSuper ? '排班审批' : (partTime ? '排班申请' : '排休申请'),
+      title: isSuper ? '排班' : (partTime ? '排班申请' : '排休申请'),
       active: 'leave'
     }, UI.skeleton(2));
 
@@ -25,9 +25,34 @@
 
     function renderApprovalPage() {
       main.innerHTML = '';
-      var wrap = U.el('div');
-      wrap.appendChild(quickSection());
-      main.appendChild(wrap);
+      var approvalTab = U.el('button', { class: 'tab active', type: 'button', text: '排班审批' });
+      var boardTab = U.el('button', { class: 'tab', type: 'button', text: '系统排班' });
+      var tabs = U.el('div', { class: 'tabs' }, [approvalTab, boardTab]);
+      var panel = U.el('div');
+      main.appendChild(tabs);
+      main.appendChild(panel);
+
+      function show(key) {
+        U.$$('.tab', tabs).forEach(function (x) {
+          x.classList.toggle('active', x === (key === 'board' ? boardTab : approvalTab));
+        });
+        panel.innerHTML = '';
+        if (key === 'board') {
+          if (window.ShiftBoard && window.ShiftBoard.mount) {
+            var box = U.el('div', { class: 'sched-embed' });
+            panel.appendChild(box);
+            window.ShiftBoard.mount(box);
+          } else {
+            panel.appendChild(U.el('div', { class: 'alert alert-danger', text: '排班表模块未加载，请刷新页面重试' }));
+          }
+        } else {
+          panel.appendChild(quickSection());
+        }
+      }
+
+      approvalTab.addEventListener('click', function () { show('approval'); });
+      boardTab.addEventListener('click', function () { show('board'); });
+      show('approval');
     }
 
     function quickSection() {
@@ -193,7 +218,7 @@
         var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
         form.innerHTML =
           '<div class="alert alert-warn">该日 ' + (r.position || '同岗位') + ' 已有' + (conflictName || '同事') + '排休，同日仅可 1 人休息。</div>' +
-          '<div class="field" data-field="forceReason"><label class="label">特批说明 <i class="req">*</i></label>' +
+          '<div class="field" data-field="forceReason"><span class="field-label">特批说明 <i class="req">*</i></span>' +
           '<textarea class="textarea" name="reason" placeholder="不少于 5 个字，如：已协调其他同事顶班"></textarea><div class="error-text"></div></div>';
         UI.openModal({
           title: '同日同岗冲突 · 特批通过',
@@ -230,7 +255,7 @@
           : ['当日人手不足', '未按规定提前申请', '当月月休已用完'];
         var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
         form.innerHTML =
-          '<div class="field" data-field="reason"><label class="label">驳回原因 <i class="req">*</i></label>' +
+          '<div class="field" data-field="reason"><span class="field-label">驳回原因 <i class="req">*</i></span>' +
           '<textarea class="textarea" name="reason" placeholder="不少于 5 个字，员工端将原文展示"></textarea><div class="error-text"></div></div>' +
           '<div class="radio-group">' + quick.map(function (q) {
             return '<button type="button" class="radio-chip" data-quick="' + q + '">' + q + '</button>';
@@ -307,33 +332,30 @@
       var wrap = U.el('div');
       var qs = quickSection();
       if (qs) wrap.appendChild(qs);
-      wrap.appendChild(monthBar(loadLeaves, '申请排休', openLeaveApply));
 
-      var pendingList = d.list.filter(function (l) { return l.status === 'pending'; });
-      var card = U.el('div', { class: 'card' });
       var bt = d.byType || {};
-      card.appendChild(U.el('div', { class: 'leave-hero' }, [
-        U.el('div', { class: 'leave-remain' }, [
-          U.el('div', { class: 'lr-num' }, [U.el('span', { text: String(d.remaining) }), U.el('small', { text: '天' })]),
-          U.el('div', { class: 'lr-label', text: '本月剩余可休' }),
-          U.el('div', { class: 'lr-label', text: '应休 ' + d.quota + ' 天 / 已休 ' + d.used + ' 天 / 审批中 ' + d.pending + ' 天' }),
-          U.el('div', { class: 'lr-label', text: '事假 ' + (bt['事假'] || 0) + ' 天 · 病假 ' + (bt['病假'] || 0) + ' 天（均计入已休）' })
-        ]),
-        U.el('div', { style: { textAlign: 'center' } }, [
-          (function () {
-            var span = U.el('span', { html: UI.ring(d.quota ? Math.min(100, d.used / d.quota * 100) : 0, 82) });
-            var label = U.el('div', { class: 'small muted', style: { marginTop: '-52px', marginBottom: '30px' }, text: '已休 ' + d.used + '/' + d.quota });
-            return U.el('div', {}, [span, label]);
-          })()
-        ])
-      ]));
-      card.appendChild(U.el('div', { class: 'leave-rule', text: '同一岗位每日仅 1 人可休息；事假、病假均占用本月月休额度，扣薪以薪资明细中的扣款项为准。' }));
+      var pendingList = d.list.filter(function (l) { return l.status === 'pending'; });
+
+      /* 顶部与「我的」页一致：姓名 + 排休统计 */
+      Layout.updateHero({
+        subtitle: UI.displayName(me.name || ses.name, me.nickname),
+        stats: [
+          { value: d.remaining, label: '本月剩余可休' },
+          { value: d.used, label: '已休天数' },
+          { value: d.pending, label: '审批中' }
+        ]
+      });
+      wrap.appendChild(monthBar(loadLeaves, '申请排休', openLeaveApply));
+      wrap.appendChild(U.el('p', {
+        class: 'small muted', style: { margin: '0 2px 10px' },
+        text: '应休 ' + d.quota + ' 天 · 已休 ' + d.used + ' 天 · 审批中 ' + d.pending + ' 天 · 事假 ' + (bt['事假'] || 0) + ' 天 · 病假 ' + (bt['病假'] || 0) + ' 天（均计入已休）'
+      }));
       if (pendingList.length) {
-        card.appendChild(U.el('div', { class: 'card-foot' }, [
-          U.el('div', { class: 'small', text: '待审批：' + pendingList.map(function (l) { return l.date.slice(5) + '（' + l.type + '）'; }).join('、') + '（等待审批后可在此撤回）' })
+        wrap.appendChild(U.el('div', { class: 'alert alert-info' }, [
+          U.el('span', { class: 'alert-icon', html: UI.icon('clock', 17) }),
+          U.el('div', { text: '待审批：' + pendingList.map(function (l) { return l.date.slice(5) + '（' + l.type + '）'; }).join('、') + '，等待审批后可在下方撤回。' })
         ]));
       }
-      wrap.appendChild(card);
 
       var rec = U.el('div', { class: 'card' });
       rec.appendChild(U.el('div', { class: 'card-head' }, [
@@ -424,12 +446,12 @@
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
         '<div class="alert alert-info">本月应休 ' + d.quota + ' 天，已休 ' + d.used + ' 天，审批中 ' + d.pending + ' 天。须选择当月日期，今天及以后均可提交。</div>' +
-        '<div class="field" data-field="date"><label class="label">休息日期 <i class="req">*</i></label>' +
+        '<div class="field" data-field="date"><span class="field-label">休息日期 <i class="req">*</i></span>' +
         '<input class="input" type="date" name="date" min="' + U.today() + '" max="' + maxDate + '">' +
         '<div class="hint">可选择今天及以后的当月日期。</div>' +
         '<div class="alert alert-danger" data-day-stats style="display:none;padding:8px 10px;margin-top:6px"></div><div class="error-text"></div></div>' +
-        '<div class="field"><label class="label">类型</label><select class="select" name="type"><option>事假</option><option>病假</option></select><div class="hint">事假、病假均占用本月月休额度；扣薪以薪资明细中的「事假/病假扣款」为准。</div></div>' +
-        '<div class="field"><label class="label">申请说明</label><textarea class="textarea" name="reason" maxlength="50" placeholder="选填，供店长判断当日人手（≤50 字）"></textarea></div>';
+        '<div class="field"><span class="field-label">类型</span><select class="select" name="type"><option>事假</option><option>病假</option></select><div class="hint">事假、病假均占用本月月休额度；扣薪以薪资明细中的「事假/病假扣款」为准。</div></div>' +
+        '<div class="field"><span class="field-label">申请说明</span><textarea class="textarea" name="reason" maxlength="50" placeholder="选填，供店长判断当日人手（≤50 字）"></textarea></div>';
 
       var dateInput = form.querySelector('input[name="date"]');
       var statsEl = form.querySelector('[data-day-stats]');
@@ -672,7 +694,7 @@
         onclick: function () { addRow(); }
       }));
       form.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '补充说明' }),
+        U.el('span', { class: 'field-label', text: '补充说明' }),
         U.el('textarea', { class: 'textarea', name: 'note', maxlength: '100', placeholder: '选填，例如：周末可全天到店、可临时顶班' })
       ]));
 

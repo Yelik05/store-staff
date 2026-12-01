@@ -4,7 +4,8 @@
 
   window.Pages = window.Pages || {};
 
-  window.Pages['expiry'] = function () {
+  /* 效期视图可独立挂载到任意容器：任务页的「效期管理」页签复用同一实现 */
+  function mountExpiry(root) {
     var state = {
       tab: 'check',
       checkDate: U.today(),
@@ -36,10 +37,19 @@
     card.appendChild(tabs);
     var body = U.el('div');
     card.appendChild(body);
+    content.appendChild(U.el('div', {
+      class: 'filter-bar',
+      style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }
+    }, [
+      U.el('div', {}, [
+        U.el('div', { text: '效期打印', style: { fontWeight: '600' } }),
+        U.el('div', { class: 'small muted', text: '打印效期标签，或补打历史标签' })
+      ]),
+      U.el('a', { class: 'btn btn-primary btn-sm', href: 'expiry-print.html', text: '进入打印' })
+    ]));
     content.appendChild(card);
-    content.appendChild(U.el('p', { class: 'text-center small muted', text: '仅登记已填写具体到期时间的原物料；未填写不产生记录。' }));
 
-    Layout.staffShell({ title: '效期检查', active: 'expiry' }, content);
+    if (root) root.appendChild(content);
     renderTab();
 
     function renderTab() {
@@ -76,7 +86,7 @@
       input.addEventListener('change', function () {
         if (input.value) onChange(input.value);
       });
-      return U.el('div', { class: 'flex gap-8 wrap', style: { alignItems: 'center', padding: '12px' } }, [
+      return U.el('div', { class: 'filter-bar' }, [
         U.el('span', { class: 'small muted', text: label || '选择日期' }),
         input
       ]);
@@ -95,7 +105,34 @@
 
     /* 解析二维码文本：兼容 JSON / URL 查询参数 / key:value 文本；字段名不区分大小写 */
     var QR_NAME_KEYS = ['boomname', 'productname', 'materialname', 'itemname', 'name', '品名', '名称', '原物料', '产品名称'];
-    var QR_TIME_KEYS = ['expirationtime', 'expirytime', 'expiretime', 'expiration', 'expire', 'exp', 'validuntil', 'validtime', '到期时间', '保质期至', '有效期至', '效期'];
+    var QR_TIME_KEYS = ['expirationtime', 'expirationtimestamp', 'expiration_time', 'expirytime', 'expiretime', 'expiration', 'expire', 'exp', 'validuntil', 'validtime', '到期时间', '保质期至', '有效期至', '效期'];
+
+    /* 扫码内容归一：兼容全角标点、URL 编码、首尾引号和零宽字符 */
+    function normalizeQrText(text) {
+      var raw = String(text || '');
+      /* 飞鹅标签二维码是 GBK 字节，部分扫码器会按 Latin-1 返回乱码，先按字节还原再用 GB18030 解码 */
+      if (raw && !/[\u4e00-\u9fa5]/.test(raw) && !/[^\u0000-\u00FF]/.test(raw) && /[\u0080-\u00FF]/.test(raw) && typeof TextDecoder === 'function') {
+        try {
+          var bytes = new Uint8Array(raw.length);
+          for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xFF;
+          var gb = new TextDecoder('gb18030').decode(bytes);
+          if (gb && /[\u4e00-\u9fa5]/.test(gb)) raw = gb;
+        } catch (e) {}
+      }
+      var t = raw.replace(/[\u0000\u200B-\u200D\uFEFF]/g, '').trim();
+      if (/%[0-9A-Fa-f]{2}/.test(t)) {
+        try { t = decodeURIComponent(t.replace(/\+/g, ' ')); } catch (e) {}
+      }
+      return t
+        .replace(/[\uFF0C\u3001]/g, ',')
+        .replace(/\uFF1A/g, ':')
+        .replace(/\uFF1B/g, ';')
+        .replace(/\uFF0F/g, '/')
+        .replace(/[\uFF10-\uFF19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+        .replace(/[\u201C\u201D\u2018\u2019"']/g, '')
+        .replace(/\u3000/g, ' ')
+        .trim();
+    }
 
     function pickField(obj, keys) {
       var lower = {};
@@ -200,10 +237,37 @@
       return best;
     }
 
+    /* 品名兼容 base64url 编码（飞鹅标签二维码统一输出 b64: 前缀，避免中文编码差异） */
+    function decodeNameValue(v) {
+      var s = String(v || '').trim();
+      if (!/^b64:/i.test(s)) return s;
+      s = s.slice(4).replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      try {
+        var bin = atob(s);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        if (typeof TextDecoder === 'function') return new TextDecoder('utf-8').decode(bytes);
+        return decodeURIComponent(escape(bin));
+      } catch (e) {
+        return v;
+      }
+    }
+
     function parseQrResult(text) {
-      var p = parsePairs(text);
-      var name = pickField(p.pairs, QR_NAME_KEYS);
+      var normalized = normalizeQrText(text);
+      var p = parsePairs(normalized);
+      var name = decodeNameValue(pickField(p.pairs, QR_NAME_KEYS));
       var timeRaw = pickField(p.pairs, QR_TIME_KEYS);
+      /* 兜底：直接按 boomName / expirationTime 提取，兼容分隔符异常或键名大小写差异 */
+      if (!name) {
+        var nm = normalized.match(/boomName\s*[:=]\s*([^,;\r\n]+)/i);
+        if (nm) name = decodeNameValue(nm[1].trim());
+      }
+      if (!timeRaw) {
+        var tm = normalized.match(/(?:expirationTime|expirationtimestamp|expireTime|expiration)\s*[:=]\s*(\d{10,13})/i);
+        if (tm) timeRaw = tm[1];
+      }
       if (name || timeRaw) {
         var info = timeRaw ? normExpiry(timeRaw) : null;
         var issues = [];
@@ -212,8 +276,12 @@
         else if (/^\d+$/.test(timeRaw) && timeRaw.length !== 10 && timeRaw.length !== 13) {
           issues.push('到期时间位数异常（' + timeRaw.length + ' 位）');
         }
+        var rawShow = normalized;
+        if (name && /boomName\s*[:=]\s*b64:/i.test(rawShow)) {
+          rawShow = rawShow.replace(/boomName\s*[:=]\s*b64:[A-Za-z0-9_-]+/i, 'boomName:' + name);
+        }
         return {
-          kind: 'kv', form: p.form, raw: text, name: name, timeRaw: timeRaw,
+          kind: 'kv', form: p.form, raw: rawShow, name: name, timeRaw: timeRaw,
           date: info && info.ok ? info.date : '',
           time: info && info.ok ? info.time : '',
           timeError: info && !info.ok ? info.reason : '',
@@ -222,8 +290,7 @@
         };
       }
       /* 兜底：纯文本里直接带日期（效期机打印说明文字等） */
-      var t = String(text || '').replace(/：/g, ':').replace(/／/g, '/')
-        .replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); });
+      var t = normalized;
       var pad = function (n) { return ('0' + n).slice(-2); };
       var dtRe = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?[ T]*(\d{1,2}):(\d{2})/g;
       var dRe = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/g;
@@ -231,12 +298,12 @@
       while ((m = dtRe.exec(t))) dts.push({ date: m[1] + '-' + pad(m[2]) + '-' + pad(m[3]), time: pad(m[4]) + ':' + m[5] });
       if (dts.length) {
         var pick = dts[dts.length - 1];
-        return { kind: 'datetime', date: pick.date, time: pick.time, raw: text };
+        return { kind: 'datetime', date: pick.date, time: pick.time, raw: normalized };
       }
       while ((m = dRe.exec(t))) ds.push({ date: m[1] + '-' + pad(m[2]) + '-' + pad(m[3]) });
-      if (ds.length) return { kind: 'date', date: ds[ds.length - 1].date, time: '', raw: text };
+      if (ds.length) return { kind: 'date', date: ds[ds.length - 1].date, time: '', raw: normalized };
       var code = /^\s*\d{4,24}\s*$/.test(t) ? t.trim() : '';
-      return { kind: code ? 'code' : 'text', code: code, date: '', time: '', raw: text };
+      return { kind: code ? 'code' : 'text', code: code, date: '', time: '', raw: normalized };
     }
 
     /* ---------- 扫码提示音（Web Audio 现场合成，无外部文件） ---------- */
@@ -465,11 +532,11 @@
         }
       });
       var assign = U.el('div', { class: 'field', style: { display: 'none' } }, [
-        U.el('label', { class: 'label', text: '填入哪一项原物料' }), select
+        U.el('span', { class: 'field-label', text: '填入哪一项原物料' }), select
       ]);
       var timeInput = U.el('input', { class: 'input', type: 'time', 'aria-label': '补充到期时间' });
       var timeFill = U.el('div', { class: 'field scan-time-fill', style: { display: 'none' } }, [
-        U.el('label', { class: 'label', text: '已识别日期，请补充到期时间' }), timeInput
+        U.el('span', { class: 'field-label', text: '已识别日期，请补充到期时间' }), timeInput
       ]);
       var fileInput = U.el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' } });
       var uploadBtn = U.el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '上传二维码图片' });
@@ -1026,11 +1093,6 @@
         form.appendChild(sec);
       });
       body.appendChild(form);
-      body.appendChild(U.el('p', {
-        class: 'text-center small muted',
-        style: { marginTop: '10px' },
-        text: '到期时间修改后即时保存到当天检查记录，可随时继续修改。'
-      }));
       if (retryQueue.length) {
         setTimeout(function () {
           retryQueue.forEach(function (fn) { fn(); });
@@ -1221,5 +1283,12 @@
       });
       body.appendChild(wrap);
     }
+  }
+
+  window.ExpiryView = { mount: mountExpiry };
+
+  window.Pages['expiry'] = function () {
+    var main = Layout.staffShell({ title: '效期管理', active: 'tasks', back: 'profile.html' });
+    mountExpiry(main);
   };
 })();

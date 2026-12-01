@@ -536,7 +536,7 @@ function demo_reset()
     $pdo = db();
     $pdo->beginTransaction();
     try {
-        foreach (array('expiry_records', 'expiry_materials', 'expiry_categories', 'feedback_replies', 'feedbacks', 'birthday_greetings', 'health_cert_verifications', 'reimburse_claims', 'staff_payees', 'task_instances', 'task_templates', 'salaries', 'scores', 'leaves', 'shift_requests', 'notice_reads', 'notices', 'schedule_participants', 'schedules', 'attendance_daily', 'attendance', 'corrections', 'messages', 'accounts', 'staff', 'login_locks') as $t) {
+        foreach (array('expiry_records', 'expiry_materials', 'expiry_categories', 'feedback_replies', 'feedbacks', 'birthday_greetings', 'health_cert_verifications', 'reimburse_claims', 'staff_payees', 'task_instances', 'task_templates', 'salaries', 'scores', 'leaves', 'shift_requests', 'notice_reads', 'notices', 'schedule_participants', 'schedules', 'attendance_daily', 'attendance', 'corrections', 'staff_certificates', 'messages', 'accounts', 'staff', 'login_locks') as $t) {
             $pdo->exec('DELETE FROM ' . $t);
         }
         $pdo->commit();

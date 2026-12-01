@@ -140,20 +140,20 @@
         return '<option value="' + c + '"' + (n && n.category === c ? ' selected' : '') + '>' + c + '</option>';
       }).join('');
       form.innerHTML =
-        '<div class="field"><label class="label">分类 <i class="req">*</i></label><select class="select" name="category">' + catOptions + '</select>' +
+        '<div class="field"><label class="field-label">分类 <i class="req">*</i></label><select class="select" name="category">' + catOptions + '</select>' +
         (Auth.isSuper() ? '' : '<div class="hint">总部通知仅店长（超级管理员）可发布。</div>') + '</div>' +
-        '<div class="field"><label class="label">标题 <i class="req">*</i></label><input class="input" name="title" maxlength="60" value="' + (n ? escapeAttr(n.title) : '') + '"></div>' +
-        '<div class="field"><label class="label">发布人</label><input class="input" name="publisher" maxlength="40" placeholder="留空则使用当前登录账号姓名" value="' + (n ? escapeAttr(n.publisher || '') : '') + '">' +
+        '<div class="field"><label class="field-label">标题 <i class="req">*</i></label><input class="input" name="title" maxlength="60" value="' + (n ? escapeAttr(n.title) : '') + '"></div>' +
+        '<div class="field"><label class="field-label">发布人</label><input class="input" name="publisher" maxlength="40" placeholder="留空则使用当前登录账号姓名" value="' + (n ? escapeAttr(n.publisher || '') : '') + '">' +
         '<div class="hint">自定义发布人会显示在员工端通知详情、公告页与飞书推送中。</div></div>' +
-        '<div class="field"><label class="label">正文 <i class="req">*</i></label><textarea class="textarea" name="body" rows="7" maxlength="3000">' + (n ? escapeHtml(n.body) : '') + '</textarea></div>' +
-        '<div class="field"><label class="label">发布方式</label><select class="select" name="status" data-status>' +
+        '<div class="field"><label class="field-label">正文 <i class="req">*</i></label><textarea class="textarea" name="body" rows="7" maxlength="3000">' + (n ? escapeHtml(n.body) : '') + '</textarea></div>' +
+        '<div class="field"><label class="field-label">发布方式</label><select class="select" name="status" data-status>' +
         '<option value="published"' + (!n || n.status === 'published' ? ' selected' : '') + '>立即发布</option>' +
         '<option value="scheduled"' + (n && n.status === 'scheduled' ? ' selected' : '') + '>定时发布</option>' +
         '<option value="draft"' + (n && n.status === 'draft' ? ' selected' : '') + '>保存草稿</option></select>' +
         '<div class="hint">定时发布无需 cron：到点后由员工端/管理端接口自动转为已发布。</div></div>' +
-        '<div class="field" data-publish-wrap style="display:none"><label class="label">定时发布时间 <i class="req">*</i></label>' +
+        '<div class="field" data-publish-wrap style="display:none"><label class="field-label">定时发布时间 <i class="req">*</i></label>' +
         '<input class="input" type="datetime-local" name="publishAt" value="' + noticeTimeInput(n && n.publishAt) + '"></div>' +
-        '<div class="field"><label class="label" style="display:flex;gap:16px;align-items:center;">' +
+        '<div class="field"><label class="field-label" style="display:flex;gap:16px;align-items:center;">' +
         '<label style="font-weight:400;"><input type="checkbox" name="pinned"' + (n && n.pinned ? ' checked' : '') + '> 置顶</label>' +
         '<label style="font-weight:400;"><input type="checkbox" name="important"' + (n && n.important ? ' checked' : '') + '> 标记重要</label></label></div>';
 

@@ -54,7 +54,7 @@ function api_health_verify_list($in)
     $st = db()->query("SELECT s.id, s.name, s.position, s.employment_type, s.emp_no, s.feishu_emp_no, s.avatar, s.health_cert_expiry, s.files_json
         FROM staff s
         WHERE s.status = 'active'
-          AND s.id NOT IN (SELECT staff_id FROM accounts WHERE role = 'superadmin')
+          AND COALESCE(s.feishu_emp_no, '') <> '测试账号'
         ORDER BY s.name");
     $list = array();
     $counts = array('pass' => 0, 'reject' => 0, 'none' => 0);

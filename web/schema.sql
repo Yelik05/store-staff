@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS messages (
   to_staff_id VARCHAR(16) NOT NULL DEFAULT '' COMMENT '私信接收人；系统消息为空',
   to_name VARCHAR(40) NOT NULL DEFAULT '' COMMENT '接收人姓名快照',
   title VARCHAR(120) NOT NULL,
-  body VARCHAR(500) NOT NULL DEFAULT '',
+  body MEDIUMTEXT NOT NULL,
   link VARCHAR(160) NOT NULL DEFAULT '',
   ref_id VARCHAR(40) NOT NULL DEFAULT '',
   thread_id VARCHAR(48) NOT NULL DEFAULT '' COMMENT '私信会话 ID（双方员工 ID 排序拼接）',
@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_messages_staff (staff_id, read_at),
+  KEY idx_messages_ref (type, ref_id),
   KEY idx_messages_thread (thread_id),
   KEY idx_messages_created (created_at),
   CONSTRAINT fk_messages_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE
@@ -289,7 +290,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
   parent_id VARCHAR(24) NULL COMMENT '母任务 ID；为空表示顶层任务，仅支持一层分组',
   assignee_id VARCHAR(16) NOT NULL DEFAULT '' COMMENT '个人任务指派的员工 ID；为空表示全店公共任务；子任务存有效指派人',
   assignee_override TINYINT(1) NOT NULL DEFAULT 0 COMMENT '子任务是否单独指定指派人：0=继承母任务或未单独指定，1=单独指定',
-  completion_mode ENUM('upload','confirm') NOT NULL DEFAULT 'upload' COMMENT '完成方式：upload 附件上传 / confirm 仅需确认',
+  completion_mode ENUM('upload','confirm') NOT NULL DEFAULT 'upload' COMMENT '完成方式：upload 上传附件完成 / confirm 点击完成',
   completion_scope ENUM('any','all') NOT NULL DEFAULT 'any' COMMENT '提交方式：any=任意一人提交，all=全员提交',
   publish_time TIME NOT NULL DEFAULT '00:00:00' COMMENT '每期发布时间（配置时区，随 period_date 生效）',
   deadline_time TIME NOT NULL DEFAULT '23:59:59' COMMENT '每期截止时间（必须晚于发布时间，同日）',
@@ -302,6 +303,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
   end_date DATE NULL,
   store_codes VARCHAR(255) NOT NULL DEFAULT '',
   sample_images_json TEXT NULL COMMENT '拍摄示例图 JSON 数组（最多 3 个 key）',
+  link_url VARCHAR(500) NOT NULL DEFAULT '' COMMENT '关联链接（可选，展示在员工完成按钮旁）',
   status ENUM('enabled','disabled') NOT NULL DEFAULT 'enabled',
   created_by VARCHAR(40) NOT NULL DEFAULT '',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -588,7 +590,7 @@ INSERT IGNORE INTO reimburse_categories (id, name, sort_order, enabled, created_
 -- ------------------------------------------------------------------
 INSERT INTO store_settings (id, store_name, short_name, code, settings_json)
 SELECT 1, '塔斯汀 福州市农大金山校区店', '塔斯汀 农大金山校区店', 'TA0051',
-'{"dimensions":[{"key":"d1","name":"出品与操作规范","full":25,"desc":"是否按 SOP 操作、出品速度与准确率、原料损耗控制、设备与工位清洁"},{"key":"d2","name":"服务与顾客体验","full":20,"desc":"点单准确、出餐时效、顾客投诉与好评、标准话术执行"},{"key":"d3","name":"卫生与门店标准","full":15,"desc":"个人卫生与工装、岗位区域 5S、闭店清洁、物料效期与存放"},{"key":"d4","name":"出勤与纪律","full":20,"desc":"出勤率、迟到早退、请假规范、工装仪容与手机使用"},{"key":"d5","name":"团队协作与带教","full":10,"desc":"协助他人、带新人、跨岗支援、交接班配合"},{"key":"d6","name":"学习与培训达成","full":10,"desc":"培训考核通过、新品与活动掌握、SOP 复训完成"}],"grades":[{"key":"A","min":90,"coef":1.2,"desc":"优秀"},{"key":"B","min":80,"coef":1.0,"desc":"良好"},{"key":"C","min":70,"coef":0.8,"desc":"合格"},{"key":"D","min":0,"coef":0.5,"desc":"待改进"}],"restRules":{"fullTime":4,"partTime":2,"hourly":0,"maxPerPosition":1,"maxPerDay":3,"maxConsecutive":3,"reviewHours":24},"expiry":{"healthCert":30,"idCard":60},"positions":["店长","店助","值班经理","店员"],"employmentTypes":["全职","兼职","小时工"],"noticeText":"一、处理目的：本页信息仅用于门店人事管理、排班与薪资发放，不用于其他用途，不向第三方提供。\\n二、信息范围：姓名、性别、身份证号、出生日期、手机号、现居住地址、岗位、用工性质、入职日期、紧急联系人、身份证与健康证影像、白底一寸照。\\n三、保存期限：在职期间长期保存，离职后保存 24 个月，到期归档并删除证件影像与住址。\\n四、可见人员：你本人与门店管理组（店长、店助、值班经理）。其他员工无法查看。\\n五、你的权利：可随时查看本人全部信息、申请更正信息，离职后可联系店长申请删除历史档案。","feishuWebhook":{"enabled":false,"url":"","advanceValue":30,"advanceUnit":"minute","maxRetries":3,"events":{"taskDueSoon":true,"noticePublished":true}},"personalWebhook":{"enabled":false,"url":"","maxRetries":3,"events":{"system":true,"task":true,"private":true}},"brandColor":"#C8102E"}'
+'{"dimensions":[{"key":"d1","name":"出品与操作规范","full":25,"desc":"是否按 SOP 操作、出品速度与准确率、原料损耗控制、设备与工位清洁"},{"key":"d2","name":"服务与顾客体验","full":20,"desc":"点单准确、出餐时效、顾客投诉与好评、标准话术执行"},{"key":"d3","name":"卫生与门店标准","full":15,"desc":"个人卫生与工装、岗位区域 5S、闭店清洁、物料效期与存放"},{"key":"d4","name":"出勤与纪律","full":20,"desc":"出勤率、迟到早退、请假规范、工装仪容与手机使用"},{"key":"d5","name":"团队协作与带教","full":10,"desc":"协助他人、带新人、跨岗支援、交接班配合"},{"key":"d6","name":"学习与培训达成","full":10,"desc":"培训考核通过、新品与活动掌握、SOP 复训完成"}],"grades":[{"key":"A","min":90,"coef":1.2,"desc":"优秀"},{"key":"B","min":80,"coef":1.0,"desc":"良好"},{"key":"C","min":70,"coef":0.8,"desc":"合格"},{"key":"D","min":0,"coef":0.5,"desc":"待改进"}],"restRules":{"fullTime":4,"partTime":2,"hourly":0,"maxPerPosition":1,"maxPerDay":3,"maxConsecutive":3,"reviewHours":24},"expiry":{"healthCert":30,"idCard":60},"positions":["店长","店助","值班经理","店员"],"employmentTypes":["全职","兼职","小时工"],"noticeText":"一、处理目的：本页信息仅用于门店人事管理、排班与薪资发放，不用于其他用途，不向第三方提供。\\n二、信息范围：姓名、性别、身份证号、出生日期、手机号、现居住地址、岗位、用工性质、入职日期、紧急联系人、身份证与健康证影像、白底一寸照。\\n三、保存期限：在职期间长期保存，离职后保存 24 个月，到期归档并删除证件影像与住址。\\n四、可见人员：你本人与门店管理组（店长、店助、值班经理）。其他员工无法查看。\\n五、你的权利：可随时查看本人全部信息、申请更正信息，离职后可联系店长申请删除历史档案。","feishuWebhook":{"enabled":false,"url":"","advanceValue":30,"advanceUnit":"minute","maxRetries":3,"events":{"taskDueSoon":true,"noticePublished":true}},"personalWebhook":{"enabled":false,"url":"","maxRetries":3,"events":{"system":true,"task":true,"private":true}},"brandColor":"#C8102E","platformRating":0}'
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM store_settings WHERE id = 1);
 
@@ -686,6 +688,50 @@ CREATE TABLE IF NOT EXISTS expiry_records (
   UNIQUE KEY uk_expiry_material_day (material_id, check_date),
   KEY idx_expiry_due (due_at),
   KEY idx_expiry_day (check_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 效期打印：独立物料配置与打印记录（不复用扫一扫录入的效期数据）
+CREATE TABLE IF NOT EXISTS expiry_print_materials (
+  id VARCHAR(32) NOT NULL,
+  category_name VARCHAR(40) NOT NULL DEFAULT '',
+  name VARCHAR(100) NOT NULL,
+  storage VARCHAR(40) NOT NULL DEFAULT '',
+  shelf_life_hours INT NOT NULL DEFAULT 24,
+  expiry_mode VARCHAR(10) NOT NULL DEFAULT 'hours' COMMENT 'hours=按小时, closing=打烊到期',
+  shelf_life_days INT NOT NULL DEFAULT 0 COMMENT '打烊到期天数，0=当日打烊',
+  ready_hours INT NOT NULL DEFAULT 2 COMMENT '解冻后可用小时数',
+  display_format VARCHAR(20) NOT NULL DEFAULT 'time' COMMENT 'closing=打烊, time=具体时刻, custom=自定义',
+  custom_format VARCHAR(60) NOT NULL DEFAULT '' COMMENT '自定义写法，支持 {date} {time} {closing}',
+  status VARCHAR(20) NOT NULL DEFAULT '' COMMENT '品名后缀状态，如 腌制完成',
+  label_type VARCHAR(20) NOT NULL DEFAULT 'basic' COMMENT 'basic=基础, marinate=腌制, thaw=解冻产品, thaw_water=解冻出水, sauce=开封',
+  sort_order INT NOT NULL DEFAULT 0,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_print_cat (category_name, sort_order),
+  KEY idx_print_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS expiry_print_records (
+  id VARCHAR(32) NOT NULL,
+  material_id VARCHAR(32) NOT NULL DEFAULT '',
+  material_name VARCHAR(100) NOT NULL DEFAULT '',
+  category_name VARCHAR(40) NOT NULL DEFAULT '',
+  storage VARCHAR(40) NOT NULL DEFAULT '',
+  printed_at DATETIME NOT NULL,
+  expiry_at DATETIME NOT NULL,
+  copies INT NOT NULL DEFAULT 1,
+  operator VARCHAR(60) NOT NULL DEFAULT '',
+  expiry_mode VARCHAR(10) NOT NULL DEFAULT 'hours',
+  label_type VARCHAR(20) NOT NULL DEFAULT 'basic',
+  best_text VARCHAR(80) NOT NULL DEFAULT '' COMMENT '味道最佳显示文案快照',
+  status VARCHAR(20) NOT NULL DEFAULT '' COMMENT '品名后缀状态快照',
+  ready_at DATETIME NULL COMMENT '可用时间（解冻类）',
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_print_time (printed_at),
+  KEY idx_print_material (material_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 默认效期分类与原物料（与迁移脚本一致，可重复执行）
@@ -790,3 +836,117 @@ CREATE TABLE IF NOT EXISTS app_push_deliveries (
   PRIMARY KEY (id),
   UNIQUE KEY uk_push_event_device (event_id, device_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 食安档案：日常食安操作记录（通用结构，字段随前端配置演化）
+CREATE TABLE IF NOT EXISTS food_safety_records (
+  id VARCHAR(40) NOT NULL,
+  record_type VARCHAR(32) NOT NULL,
+  work_date DATE NOT NULL,
+  summary VARCHAR(200) NOT NULL DEFAULT '',
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  data_json MEDIUMTEXT NOT NULL,
+  operator VARCHAR(40) NOT NULL DEFAULT '',
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_fs_type_date (record_type, work_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 物料报废：一次登记可含多个报废产品 */
+CREATE TABLE IF NOT EXISTS material_scraps (
+  id VARCHAR(40) NOT NULL,
+  scrap_date DATE NOT NULL,
+  items_json MEDIUMTEXT NOT NULL,
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  operator VARCHAR(40) NOT NULL DEFAULT '',
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_scrap_date (scrap_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 综合星级：平台中差评与复盘回复 */
+CREATE TABLE IF NOT EXISTS platform_reviews (
+  id VARCHAR(40) NOT NULL,
+  stars TINYINT UNSIGNED NOT NULL DEFAULT 3,
+  platform VARCHAR(20) NOT NULL DEFAULT '',
+  contacted TINYINT(1) NOT NULL DEFAULT 0,
+  content TEXT NOT NULL,
+  replies_json MEDIUMTEXT NOT NULL,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  operator VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_review_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 上新学习：新品资料（仅超管可录入） */
+CREATE TABLE IF NOT EXISTS new_products (
+  id VARCHAR(40) NOT NULL,
+  content VARCHAR(200) NOT NULL DEFAULT '',
+  info TEXT NULL,
+  detail_json LONGTEXT NULL COMMENT '物料准备/炸制条件/加热时间等扩展资料（JSON）',
+  launch_date DATE NOT NULL,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  operator VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_new_product_launch (launch_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 涨薪申请：员工提交、查看进度，超管审批 */
+CREATE TABLE IF NOT EXISTS raise_requests (
+  id VARCHAR(40) NOT NULL,
+  staff_id VARCHAR(40) NOT NULL DEFAULT '',
+  staff_name VARCHAR(40) NOT NULL DEFAULT '',
+  post VARCHAR(20) NOT NULL DEFAULT '',
+  advanced VARCHAR(20) NOT NULL DEFAULT '',
+  post_cert_key VARCHAR(255) NOT NULL DEFAULT '',
+  advanced_cert_key VARCHAR(255) NOT NULL DEFAULT '',
+  note VARCHAR(500) NOT NULL DEFAULT '',
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  reviewer VARCHAR(40) NOT NULL DEFAULT '',
+  review_note VARCHAR(255) NOT NULL DEFAULT '',
+  reviewed_at DATETIME NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_raise_staff (staff_id),
+  KEY idx_raise_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 员工证书：岗位证书 / 进阶证书 / 其他，由后台维护、员工端公开展示 */
+CREATE TABLE IF NOT EXISTS staff_certificates (
+  id VARCHAR(40) NOT NULL,
+  staff_id VARCHAR(40) NOT NULL DEFAULT '',
+  category VARCHAR(16) NOT NULL DEFAULT 'other' COMMENT 'post 岗位 / advanced 进阶 / other 其他',
+  name VARCHAR(40) NOT NULL DEFAULT '',
+  cert_key VARCHAR(255) NOT NULL DEFAULT '',
+  source VARCHAR(16) NOT NULL DEFAULT 'admin' COMMENT 'admin 后台录入 / raise 涨薪申请提交',
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_cert_staff (staff_id),
+  KEY idx_cert_category (category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 月底盘点单：按月唯一，明细以 JSON 保存（物料、规格、数量、到期时间） */
+CREATE TABLE IF NOT EXISTS inventory_sheets (
+  id VARCHAR(40) NOT NULL,
+  month CHAR(7) NOT NULL DEFAULT '',
+  title VARCHAR(120) NOT NULL DEFAULT '',
+  items_json LONGTEXT,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_by_name VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_inventory_month (month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+

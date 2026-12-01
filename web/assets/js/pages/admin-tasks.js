@@ -24,6 +24,9 @@
     };
 
     var content = U.el('div');
+    var moduleTabs = [{ key: 'tasks', label: '任务管理', href: 'admin-tasks.html' }];
+    if (Auth.isSuper && Auth.isSuper()) moduleTabs.push({ key: 'expiry', label: '效期管理', href: 'admin-expiry.html' });
+    content.appendChild(Layout.adminTabs(moduleTabs, 'tasks'));
     var head = U.el('div', { class: 'page-head' }, [
       U.el('p', { text: '按一次性/日/周/月循环下发门店任务，店员上传返图后在此审核；管理组与店长均可创建与审核。' }),
       U.el('div', { class: 'page-actions' })
@@ -246,8 +249,8 @@
       card.appendChild(U.el('div', {
         class: 'toolbar', style: { alignItems: 'flex-end', flexWrap: 'wrap' }
       }, [
-        U.el('div', { class: 'field', style: { margin: '0' } }, [U.el('label', { class: 'label', text: '类型名称' }), nameInput]),
-        U.el('div', { class: 'field', style: { margin: '0' } }, [U.el('label', { class: 'label', text: '排序' }), sortInput]),
+        U.el('div', { class: 'field', style: { margin: '0' } }, [U.el('span', { class: 'field-label', text: '类型名称' }), nameInput]),
+        U.el('div', { class: 'field', style: { margin: '0' } }, [U.el('span', { class: 'field-label', text: '排序' }), sortInput]),
         addBtn
       ]));
 
@@ -331,7 +334,7 @@
 
     function renameKind(k) {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
-      form.innerHTML = '<div class="field"><label class="label">类型名称 <i class="req">*</i></label>' +
+      form.innerHTML = '<div class="field"><label class="field-label">类型名称 <i class="req">*</i></label>' +
         '<input class="input" name="name" maxlength="20" value="' + esc(k.name) + '">' +
         '<div class="hint">2–20 个字，名称不可重复。</div></div>';
       UI.openModal({
@@ -422,7 +425,7 @@
       titleLine.appendChild(U.el('span', { text: t.title }));
       if (t.kindId && t.kindId !== 'sys') titleLine.appendChild(UI.badge(t.kindName || '类型', 'info'));
       if (!isChild && t.isGroup) titleLine.appendChild(UI.badge('分组 ' + t.childCount, 'brand'));
-      if (t.completionMode === 'confirm') titleLine.appendChild(UI.badge('仅需确认', 'info'));
+      if (t.completionMode === 'confirm') titleLine.appendChild(UI.badge('点击完成', 'info'));
       titleLine.appendChild(UI.badge(t.completionScope === 'all' ? '全员提交' : '任意一人', t.completionScope === 'all' ? 'warn' : 'muted'));
       if (t.assigneeName) {
         var assigneeLabel = (!isChild && t.isGroup)
@@ -663,7 +666,7 @@
       var parentField;
       if (canBeChild) {
         parentField =
-          '<div class="field"><label class="label">任务归属</label>' +
+          '<div class="field"><label class="field-label">任务归属</label>' +
           '<select class="select" name="parentId">' +
           '<option value=""' + (currentParent ? '' : ' selected') + '>独立任务（顶层）</option>' +
           topLevel.map(function (x) {
@@ -673,24 +676,24 @@
           '</select>' +
           '<div class="hint" data-parent-hint>选择母任务后本任务不再生成独立实例，循环规则、生效日期、适用门店与启停状态全部继承母任务。</div></div>';
       } else {
-        parentField = '<div class="field"><label class="label">任务归属</label>' +
+        parentField = '<div class="field"><label class="field-label">任务归属</label>' +
           '<input type="hidden" name="parentId" value="">' +
           '<div class="hint">该任务已有子任务，只能作为母任务；新增子任务请在该行点击「新建子任务」。</div></div>';
       }
       var canAssign = !!(state.me && (state.me.position === '店长' || state.me.position === '店助'));
       var modeField =
-        '<div class="field"><label class="label">完成方式</label>' +
+        '<div class="field"><label class="field-label">完成方式</label>' +
         '<select class="select" name="completionMode">' +
-        '<option value="upload"' + ((!t || t.completionMode !== 'confirm') ? ' selected' : '') + '>附件上传（需上传返图，管理员审核）</option>' +
-        '<option value="confirm"' + (t && t.completionMode === 'confirm' ? ' selected' : '') + '>仅需确认（员工点击完成即可）</option>' +
+        '<option value="upload"' + ((!t || t.completionMode !== 'confirm') ? ' selected' : '') + '>上传附件完成（需上传返图，管理员审核）</option>' +
+        '<option value="confirm"' + (t && t.completionMode === 'confirm' ? ' selected' : '') + '>点击完成（员工点击即可完成）</option>' +
         '</select>' +
-        '<div class="hint">仅需确认适用于检查、签到等无需留档的任务。</div></div>';
+        '<div class="hint">上传附件完成适用于需要留档的任务；点击完成适用于检查、签到等无需返图的任务。</div></div>';
       var currentIsChild = !!currentParent;
       var parentRow = currentIsChild ? state.templates.filter(function (x) { return x.id === currentParent; })[0] : null;
       var scopeVal = (t && t.completionScope) ? t.completionScope
         : (parentRow && parentRow.completionScope === 'all' ? 'all' : 'any');
       var scopeField =
-        '<div class="field" data-own="scope"><label class="label">提交方式</label>' +
+        '<div class="field" data-own="scope"><label class="field-label">提交方式</label>' +
         '<select class="select" name="completionScope">' +
         '<option value="any"' + (scopeVal !== 'all' ? ' selected' : '') + '>任意一人提交即可（默认）</option>' +
         '<option value="all"' + (scopeVal === 'all' ? ' selected' : '') + '>全员提交才算完成</option>' +
@@ -698,7 +701,7 @@
         '<div class="hint">全员模式：每位执行人都需提交，全部完成后整条任务才完成；已提交的人不再看到该任务。子任务强制继承母任务。</div></div>';
       var inheritSelected = currentIsChild && (!t || !t.assigneeOverride);
       var assigneeField = canAssign
-        ? '<div class="field" data-assignee-field><label class="label">指派给</label>' +
+        ? '<div class="field" data-assignee-field><label class="field-label">指派给</label>' +
           '<select class="select" name="assigneeId">' +
           '<option value="inherit" data-role="inherit"' + (inheritSelected ? ' selected' : '') + '>继承母任务（默认：公共任务）</option>' +
           '<option value="" data-role="public"' + (!inheritSelected && !(t && t.assigneeId) ? ' selected' : '') + '>全店员工（公共任务）</option>' +
@@ -724,17 +727,17 @@
       if (!kindSelectHtml) kindSelectHtml = '<option value="sys">系统任务</option>';
 
       form.innerHTML =
-        '<div class="field"><label class="label">任务标题 <i class="req">*</i></label>' +
+        '<div class="field"><label class="field-label">任务标题 <i class="req">*</i></label>' +
         '<input class="input" name="title" maxlength="60" placeholder="如：晚班闭店清洁" value="' + esc(t ? t.title : '') + '"></div>' +
-        '<div class="field"><label class="label">具体内容 <i class="req">*</i></label>' +
+        '<div class="field"><label class="field-label">具体内容 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="content" rows="4" maxlength="2000" placeholder="写清完成标准与注意事项">' + esc(t ? t.content : '') + '</textarea></div>' +
-        '<div class="field" data-own="kind"><label class="label">类型</label>' +
+        '<div class="field" data-own="kind"><label class="field-label">类型</label>' +
         '<select class="select" name="kindId">' + kindSelectHtml + '</select>' +
         '<div class="hint">类型由超管在「任务类型」页签维护；停用类型不出现在新建选项中，已有任务仍展示原类型名。</div></div>' +
         parentField +
         modeField +
         scopeField +
-        '<div class="field" data-own="schedule"><label class="label">发布与截止时间 <i class="req">*</i></label>' +
+        '<div class="field" data-own="schedule"><label class="field-label">发布与截止时间 <i class="req">*</i></label>' +
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
         '<input class="input" type="time" name="publishTime" value="' + esc(t ? (t.publishTime || '00:00') : '00:00') + '" style="max-width:130px">' +
         '<span class="small muted">发布</span>' +
@@ -742,32 +745,32 @@
         '<span class="small muted">截止</span>' +
         '</div><div class="hint">按任务期次当天生效；截止必须晚于发布（同一天内）。到点后员工端才可见，超过截止未完成自动转逾期。</div></div>' +
         assigneeField +
-        '<div class="field" data-own="cycle"><label class="label">循环规则 <i class="req">*</i></label>' +
+        '<div class="field" data-own="cycle"><label class="field-label">循环规则 <i class="req">*</i></label>' +
         '<select class="select" name="cycle">' + cycles.map(function (c) {
           return '<option value="' + c[0] + '"' + ((t ? t.cycle === c[0] : c[0] === 'daily') ? ' selected' : '') + '>' + c[1] + '</option>';
         }).join('') + '</select></div>' +
-        '<div class="field" data-weekly><label class="label">星期几（可多选） <i class="req">*</i></label>' +
+        '<div class="field" data-weekly><label class="field-label">星期几（可多选） <i class="req">*</i></label>' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px 14px;">' + wd.map(function (w) {
           var checked = pickedWd.indexOf(w[0]) >= 0 ? ' checked' : '';
           return '<label style="font-weight:400;"><input type="checkbox" name="wd" value="' + w[0] + '"' + checked + '> ' + w[1] + '</label>';
         }).join('') + '</div>' +
         '<div class="hint">可多选，如同时勾选周一、周四，则每周生成两期任务。</div></div>' +
-        '<div class="field" data-monthly><label class="label">每月几号 <i class="req">*</i></label>' +
+        '<div class="field" data-monthly><label class="field-label">每月几号 <i class="req">*</i></label>' +
         '<select class="select" name="monthDay">' + dayOptions(t ? t.monthDay : 1) + '</select>' +
         '<div class="hint">当月没有该日期时自动取当月最后一天（如 31 号在小月按 30 号）。</div></div>' +
-        '<div class="field" data-own="dates"><label class="label">生效日期 <i class="req">*</i></label>' +
+        '<div class="field" data-own="dates"><label class="field-label">生效日期 <i class="req">*</i></label>' +
         '<div style="display:flex;gap:8px;align-items:center;">' +
         '<input class="input" type="date" name="startDate" value="' + esc(t ? t.startDate : U.today()) + '">' +
         '<span class="small muted">至</span>' +
         '<input class="input" type="date" name="endDate" value="' + esc(t ? t.endDate : '') + '">' +
         '</div><div class="hint">结束日期留空表示长期有效。</div></div>' +
-        '<div class="field" data-own="store"><label class="label">适用门店</label>' +
+        '<div class="field" data-own="store"><label class="field-label">适用门店</label>' +
         '<select class="select" name="storeCodes">' +
         '<option value=""' + ((!t || !t.storeCodes) ? ' selected' : '') + '>全部门店</option>' +
         '<option value="' + esc(state.store.code || '') + '"' + (t && t.storeCodes === state.store.code ? ' selected' : '') + '>' +
         esc((state.store.shortName || '本门店') + '（' + (state.store.code || '') + '）') + '</option>' +
         '</select></div>' +
-        '<div class="field" data-own="status"><label class="label">状态</label>' +
+        '<div class="field" data-own="status"><label class="field-label">状态</label>' +
         '<select class="select" name="status">' +
         '<option value="enabled"' + ((!t || t.status === 'enabled') ? ' selected' : '') + '>启用</option>' +
         '<option value="disabled"' + (t && t.status === 'disabled' ? ' selected' : '') + '>停用</option>' +
@@ -776,7 +779,7 @@
       /* 拍摄示例图：供员工参考，最多 3 张；不参与完成 / 逾期判定 */
       var sampleKeys = (t && t.sampleImages) ? t.sampleImages.slice(0, 3) : [];
       var sampleField = U.el('div', { class: 'field' });
-      sampleField.appendChild(U.el('label', { class: 'label', text: '拍摄示例图' }));
+      sampleField.appendChild(U.el('span', { class: 'field-label', text: '拍摄示例图' }));
       sampleField.appendChild(U.el('div', {
         class: 'hint',
         text: '供员工拍摄时参考，不参与完成 / 逾期判定；支持 JPG / PNG / WEBP，单张不超过 10MB，最多 3 张（建议 1 张）。'
@@ -844,7 +847,7 @@
               UI.toast('示例图单张不能超过 10MB', 'error');
               return null;
             }
-            return api.uploadFile(file, 'photo').then(function (res) {
+            return api.uploadFile(file, 'photo', 'task').then(function (res) {
               if (!res || !res.key) return null;
               if (sampleKeys.indexOf(res.key) < 0) sampleKeys.push(res.key);
               paintSamples();
@@ -855,10 +858,22 @@
         chain.then(function () { paintSamples(); });
       });
 
+      /* 关联链接：可选，展示在员工完成任务按钮旁边 */
+      var linkField = U.el('div', { class: 'field', 'data-link-field': '' });
+      linkField.innerHTML =
+        '<label class="field-label">关联链接（可选）</label>' +
+        '<input class="input" name="linkUrl" maxlength="500" placeholder="https://…" value="' + esc(t ? (t.linkUrl || '') : '') + '">' +
+        '<div class="hint">员工任务卡片会在完成按钮旁显示「关联链接」按钮，点击后在新窗口打开；链接需以 http:// 或 https:// 开头。</div>';
+
       var modeEl = form.querySelector('[name=completionMode]');
       var modeWrap = modeEl ? modeEl.closest('.field') : null;
-      if (modeWrap && modeWrap.parentNode) modeWrap.parentNode.insertBefore(sampleField, modeWrap.nextSibling);
-      else form.appendChild(sampleField);
+      if (modeWrap && modeWrap.parentNode) {
+        modeWrap.parentNode.insertBefore(linkField, modeWrap.nextSibling);
+        modeWrap.parentNode.insertBefore(sampleField, linkField.nextSibling);
+      } else {
+        form.appendChild(linkField);
+        form.appendChild(sampleField);
+      }
 
       var cycleSel = form.querySelector('[name=cycle]');
       var weeklyBox = form.querySelector('[data-weekly]');
@@ -946,6 +961,7 @@
                 storeCodes: fd.get('storeCodes') || '',
                 status: fd.get('status'),
                 completionMode: fd.get('completionMode') || 'upload',
+                linkUrl: String(fd.get('linkUrl') || '').trim(),
                 completionScope: fd.get('completionScope') === 'all' ? 'all' : 'any',
                 publishTime: fd.get('publishTime') || '00:00',
                 deadlineTime: fd.get('deadlineTime') || '23:59',
@@ -956,6 +972,10 @@
               };
               if (payload.title.length < 2) { UI.toast('任务标题至少 2 个字', 'error'); return false; }
               if (payload.content.length < 2) { UI.toast('请填写任务具体内容', 'error'); return false; }
+              if (payload.linkUrl && !/^https?:\/\//i.test(payload.linkUrl)) {
+                UI.toast('关联链接必须以 http:// 或 https:// 开头', 'error');
+                return false;
+              }
               if (!parentId) {
                 if (!payload.startDate) { UI.toast('请选择生效开始日期', 'error'); return false; }
                 if (!payload.publishTime || !payload.deadlineTime) { UI.toast('请设置发布时间与截止时间', 'error'); return false; }
@@ -998,7 +1018,7 @@
 
     function openReject(r) {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
-      form.innerHTML = '<div class="field"><label class="label">驳回原因 <i class="req">*</i></label>' +
+      form.innerHTML = '<div class="field"><label class="field-label">驳回原因 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="reason" rows="3" maxlength="200" placeholder="如：返图不清晰，请重新拍摄操作台"></textarea></div>';
       UI.openModal({
         title: '驳回任务',

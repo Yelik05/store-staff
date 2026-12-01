@@ -9,7 +9,25 @@
     root.innerHTML = '';
 
     var page = U.el('div', { class: 'auth-page' });
+    var panel = U.el('div', { class: 'auth-panel' });
     var card = U.el('div', { class: 'auth-card' });
+
+    page.appendChild(U.el('aside', { class: 'auth-side' }, [
+      U.el('div', { class: 'auth-side-top' }, [
+        U.el('div', { class: 'auth-side-seal', text: '塔' }),
+        U.el('div', { class: 'auth-side-kicker', text: 'TASTIEN · STORE OPS' })
+      ]),
+      U.el('div', { class: 'auth-side-main' }, [
+        U.el('h1', { text: '塔斯汀' }),
+        U.el('div', { class: 'auth-side-rail', text: 'MANAGEMENT · 管理端' }),
+        U.el('p', { text: '福州市农大金山校区店 · TA0051' }),
+        U.el('div', { class: 'auth-side-stamp', text: 'TA0051' })
+      ]),
+      U.el('div', { class: 'auth-side-foot' }, [
+        U.el('span', { text: '门店人员管理系统' }),
+        U.el('span', { text: 'V9 · 台账' })
+      ])
+    ]));
 
     card.appendChild(U.el('div', { class: 'auth-brand' }, [
       U.el('div', { class: 'auth-mark', text: '塔' }),
@@ -20,12 +38,12 @@
     var form = U.el('form', { class: 'form-stack', novalidate: true });
     form.innerHTML =
       '<div class="field" data-field="phone">' +
-        '<label class="label" for="phone">手机号</label>' +
+        '<label class="field-label" for="phone">手机号</label>' +
         '<input class="input" id="phone" name="phone" type="tel" inputmode="numeric" autocomplete="username" placeholder="请输入 11 位手机号" maxlength="11">' +
         '<div class="error-text"></div>' +
       '</div>' +
       '<div class="field" data-field="password">' +
-        '<label class="label" for="password">密码</label>' +
+        '<label class="field-label" for="password">密码</label>' +
         '<input class="input" id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码">' +
         '<div class="error-text"></div>' +
       '</div>' +
@@ -44,7 +62,8 @@
       U.el('div', { text: '登录即表示同意仅将本系统用于门店人事管理' })
     ]));
 
-    page.appendChild(card);
+    panel.appendChild(card);
+    page.appendChild(panel);
     root.appendChild(page);
 
     var phoneInput = form.querySelector('#phone');

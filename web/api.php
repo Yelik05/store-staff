@@ -27,5 +27,9 @@ try {
     json_out($payload, $e->httpStatus);
 } catch (Throwable $e) {
     error_log('API fatal: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
-    json_out(array('ok' => false, 'error' => '服务器内部错误，请稍后重试', 'code' => 'SERVER_ERROR'), 500);
+    $payload = array('ok' => false, 'error' => '服务器内部错误，请稍后重试', 'code' => 'SERVER_ERROR');
+    if (app_debug_enabled()) {
+        $payload['detail'] = $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine();
+    }
+    json_out($payload, 500);
 }

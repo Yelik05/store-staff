@@ -96,7 +96,7 @@
     card.appendChild(listBox);
     content.appendChild(card);
 
-    Layout.adminShell({ title: '考勤与排休审批', active: 'admin-leave' }, content);
+    Layout.adminShell({ title: '排休审批', active: 'admin-leave' }, content);
 
     function load() {
       listBox.innerHTML = '';
@@ -257,7 +257,7 @@
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
         '<div class="alert alert-warn">该日 ' + r.position + ' 已有' + (conflictName || '同事') + '排休，同日仅可 1 人休息。</div>' +
-        '<div class="field" data-field="forceReason"><label class="label">特批说明 <i class="req">*</i></label>' +
+        '<div class="field" data-field="forceReason"><label class="field-label">特批说明 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="reason" placeholder="如：该员工家中有急事，已协调其他同事顶班"></textarea><div class="error-text"></div></div>';
       UI.openModal({
         title: '同日同岗冲突 · 特批通过',
@@ -290,7 +290,7 @@
       var quick = ['当日人手不足', '未按规定提前申请', '当月月休已用完'];
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
-        '<div class="field" data-field="reason"><label class="label">驳回原因 <i class="req">*</i></label>' +
+        '<div class="field" data-field="reason"><label class="field-label">驳回原因 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="reason" placeholder="不少于 5 个字，员工端将原文展示"></textarea><div class="error-text"></div></div>' +
         '<div class="radio-group">' + quick.map(function (q) {
           return '<button type="button" class="radio-chip" data-quick="' + q + '">' + q + '</button>';
@@ -380,7 +380,7 @@
 
     function rejectShift(r) {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
-      form.innerHTML = '<div class="field" data-field="reason"><label class="label">驳回原因 <i class="req">*</i></label>' +
+      form.innerHTML = '<div class="field" data-field="reason"><label class="field-label">驳回原因 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="reason" maxlength="200" placeholder="不少于 5 个字，便于员工调整时段"></textarea><div class="error-text"></div></div>' +
         '<div class="small muted">申请时段：' + shiftSummary(r) + '</div>';
       UI.openModal({
@@ -443,14 +443,14 @@
         var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
         form.innerHTML =
           '<div class="alert alert-info">代录记录将标注“管理组代录”，直接生成已通过记录并计入当月已休天数。</div>' +
-          '<div class="field" data-field="staffId"><label class="label">员工 <i class="req">*</i></label>' +
+          '<div class="field" data-field="staffId"><label class="field-label">员工 <i class="req">*</i></label>' +
           '<select class="select" name="staffId"><option value="">请选择员工</option>' + options + '</select><div class="error-text"></div></div>' +
           '<div class="form-grid two">' +
-          '<div class="field" data-field="date"><label class="label">休息日期 <i class="req">*</i></label>' +
+          '<div class="field" data-field="date"><label class="field-label">休息日期 <i class="req">*</i></label>' +
           '<input class="input" type="date" name="date" max="' + U.monthLastDay(U.curMonth()) + '"><div class="error-text"></div></div>' +
-          '<div class="field"><label class="label">休息类型</label><select class="select" name="type"><option>事假</option><option>病假</option></select></div>' +
+          '<div class="field"><label class="field-label">休息类型</label><select class="select" name="type"><option>事假</option><option>病假</option></select></div>' +
           '</div>' +
-          '<div class="field"><label class="label">补录说明</label><input class="input" name="reason" maxlength="50" placeholder="如：员工突发情况未能线上申请（选填）"></div>';
+          '<div class="field"><label class="field-label">补录说明</label><input class="input" name="reason" maxlength="50" placeholder="如：员工突发情况未能线上申请（选填）"></div>';
         UI.openModal({
           title: '代员工补录排休',
           body: form,

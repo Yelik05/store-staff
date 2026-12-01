@@ -222,13 +222,13 @@
       card.appendChild(U.el('div', { class: 'card-head' }, [U.el('div', { class: 'card-title', text: '第 1 步 · 账号设置' })]));
       var body = U.el('div', { class: 'card-body' });
       body.innerHTML =
-        '<div class="field" data-field="phone"><label class="label">手机号 <i class="req">*</i></label>' +
+        '<div class="field" data-field="phone"><label class="field-label">手机号 <i class="req">*</i></label>' +
         '<input class="input" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="将作为登录账号">' +
         '<div class="hint">11 位手机号，全店唯一，注册后不可自行修改。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="password"><label class="label">密码 <i class="req">*</i></label>' +
+        '<div class="field" data-field="password"><label class="field-label">密码 <i class="req">*</i></label>' +
         '<input class="input" name="password" type="password" placeholder="6—20 位，至少包含字母与数字各一位" autocomplete="new-password">' +
         '<div class="hint">密码需 6—20 位，且包含字母和数字。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="confirmPassword"><label class="label">确认密码 <i class="req">*</i></label>' +
+        '<div class="field" data-field="confirmPassword"><label class="field-label">确认密码 <i class="req">*</i></label>' +
         '<input class="input" name="confirmPassword" type="password" placeholder="再次输入密码" autocomplete="new-password">' +
         '<div class="error-text"></div></div>' +
         '<div class="field" data-field="agreed1"><label class="checkbox"><input type="checkbox" name="agreed1">' +
@@ -298,32 +298,32 @@
         return '<label class="radio-chip"><input type="radio" name="employmentType" value="' + t + '"><span>' + t + '</span></label>';
       }).join('');
       body.innerHTML =
-        '<div class="field" data-field="name"><label class="label">姓名 <i class="req">*</i></label>' +
+        '<div class="field" data-field="name"><label class="field-label">姓名 <i class="req">*</i></label>' +
         '<input class="input" name="name" maxlength="20" placeholder="须与身份证姓名一致"><div class="error-text"></div></div>' +
-        '<div class="field" data-field="gender"><label class="label">性别 <i class="req">*</i></label>' +
+        '<div class="field" data-field="gender"><label class="field-label">性别 <i class="req">*</i></label>' +
         '<div class="radio-group">' +
         '<label class="radio-chip"><input type="radio" name="gender" value="男"><span>男</span></label>' +
         '<label class="radio-chip"><input type="radio" name="gender" value="女"><span>女</span></label></div>' +
         '<div class="hint">由身份证第 17 位自动推导，可手工修改。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="idCard"><label class="label">身份证号 <i class="req">*</i></label>' +
+        '<div class="field" data-field="idCard"><label class="field-label">身份证号 <i class="req">*</i></label>' +
         '<input class="input" name="idCard" maxlength="18" placeholder="18 位身份证号" autocomplete="off">' +
         '<div class="hint" id="id-hint">输入后将自动校验并回填出生日期与性别。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="birth"><label class="label">出生日期</label>' +
+        '<div class="field" data-field="birth"><label class="field-label">出生日期</label>' +
         '<div class="readonly-value" id="birth-value">由身份证号自动生成</div></div>' +
-        '<div class="field" data-field="address"><label class="label">现居住地址 <i class="req">*</i></label>' +
+        '<div class="field" data-field="address"><label class="field-label">现居住地址 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="address" maxlength="80" placeholder="请填写到区/镇与具体门牌，不少于 5 个字"></textarea>' +
         '<div class="error-text"></div></div>' +
         '<div class="form-grid two">' +
-        '<div class="field" data-field="position"><label class="label">应聘岗位 <i class="req">*</i></label>' +
+        '<div class="field" data-field="position"><label class="field-label">应聘岗位 <i class="req">*</i></label>' +
         '<select class="select" name="position"><option value="">请选择</option>' + positions + '</select><div class="error-text"></div></div>' +
-        '<div class="field" data-field="hireDate"><label class="label">入职日期 <i class="req">*</i></label>' +
+        '<div class="field" data-field="hireDate"><label class="field-label">入职日期 <i class="req">*</i></label>' +
         '<input class="input" type="date" name="hireDate" max="' + U.addDays(U.today(), 30) + '" min="2010-01-01"><div class="error-text"></div></div>' +
         '</div>' +
-        '<div class="field" data-field="employmentType"><label class="label">用工性质 <i class="req">*</i></label>' +
+        '<div class="field" data-field="employmentType"><label class="field-label">用工性质 <i class="req">*</i></label>' +
         '<div class="radio-group">' + types + '</div></div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">紧急联系人姓名</label><input class="input" name="emergencyName" maxlength="10" placeholder="选填，2—10 字"></div>' +
-        '<div class="field"><label class="label">紧急联系人手机号</label><input class="input" name="emergencyPhone" maxlength="11" inputmode="numeric" placeholder="选填"></div>' +
+        '<div class="field"><label class="field-label">紧急联系人姓名</label><input class="input" name="emergencyName" maxlength="10" placeholder="选填，2—10 字"></div>' +
+        '<div class="field"><label class="field-label">紧急联系人手机号</label><input class="input" name="emergencyPhone" maxlength="11" inputmode="numeric" placeholder="选填"></div>' +
         '</div>';
       card.appendChild(body);
 
@@ -429,9 +429,9 @@
 
       var dates = U.el('div', { class: 'form-grid two', style: { marginTop: '16px' } });
       dates.innerHTML =
-        '<div class="field" data-field="idCardExpiry"><label class="label">身份证有效期至</label>' +
+        '<div class="field" data-field="idCardExpiry"><label class="field-label">身份证有效期至</label>' +
         '<input class="input" type="date" name="idCardExpiry"><div class="hint">选填；早于今天将提示更换。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="healthCertExpiry"><label class="label">健康证有效期至 <i class="req">*</i></label>' +
+        '<div class="field" data-field="healthCertExpiry"><label class="field-label">健康证有效期至 <i class="req">*</i></label>' +
         '<input class="input" type="date" name="healthCertExpiry"><div class="hint">必填，须晚于今天，到期前 30 天提醒。</div><div class="error-text"></div></div>';
       body.appendChild(dates);
       var ide = dates.querySelector('[name="idCardExpiry"]');

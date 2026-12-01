@@ -26,11 +26,16 @@ function api_auth_bootstrap($in)
         $rows = db()->query("SELECT * FROM accounts ORDER BY FIELD(role,'superadmin','admin','staff'), name")->fetchAll();
         $accounts = array_map('account_out', $rows);
     }
+    $settings = settings_data();
+    /* 飞鹅 UKEY 属于敏感凭证：启动数据仅超级管理员返回完整值 */
+    if ((!$acc || $acc['role'] !== 'superadmin') && isset($settings['feiePrinter'])) {
+        $settings['feiePrinter']['ukey'] = '';
+    }
     return array(
         'session' => $session,
         'staff' => $staff ? staff_out($staff) : null,
         'store' => store_info(),
-        'settings' => settings_data(),
+        'settings' => $settings,
         'nextEmpNo' => ($acc && $acc['role'] !== 'staff') ? next_emp_no() : '',
         'accounts' => $accounts
     );
@@ -95,14 +100,11 @@ function api_auth_login($in)
     $_SESSION['remember'] = in_bool($in, 'remember');
 
     if (!empty($_SESSION['remember'])) {
-        $secure = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off');
-        @setcookie(session_name(), session_id(), array(
-            'expires' => time() + 7 * 86400,
-            'path' => '/',
-            'secure' => $secure,
-            'httponly' => true,
-            'samesite' => 'Lax'
-        ));
+        /* 会话 Cookie 续期 + 签发独立持久凭据，避免会话文件回收或浏览器重启后掉线 */
+        app_cookie_write(session_name(), session_id(), time() + remember_ttl_seconds());
+        remember_issue($acc);
+    } else {
+        remember_clear();
     }
 
     audit_log('登录系统', $acc['name'], '角色：' . $acc['role']);
@@ -295,7 +297,8 @@ function api_staff_update_me($in)
     $map = array(
         'address' => '现居住地址', 'phone' => '手机号',
         'idFront' => '身份证正面', 'idBack' => '身份证反面', 'photo' => '白底一寸照',
-        'healthCertExpiry' => '健康证有效期', 'healthCert' => '健康证文件'
+        'healthCertExpiry' => '健康证有效期', 'healthCert' => '健康证文件',
+        'rookieCert' => '萌新站截图'
     );
     if (!isset($map[$field])) throw new ApiException('该资料不支持在线提交，请联系店长');
     $newValue = in_str($in, 'newValue', 255);
@@ -308,7 +311,7 @@ function api_staff_update_me($in)
         if ($st->fetch()) throw new ApiException('该手机号已被其他账号使用');
     } elseif ($field === 'healthCertExpiry') {
         if (!$newValue || diff_days($newValue, today_d()) < 0) throw new ApiException('健康证有效期需晚于今天');
-    } elseif (in_array($field, array('idFront', 'idBack', 'photo', 'healthCert'), true)) {
+    } elseif (in_array($field, array('idFront', 'idBack', 'photo', 'healthCert', 'rookieCert'), true)) {
         if ($newValue === '') throw new ApiException('请先上传附件');
         $checked = normalize_files(array($field => $newValue));
         if ($checked[$field] === '') throw new ApiException('附件地址不合法，请重新上传');
@@ -326,7 +329,7 @@ function api_staff_update_me($in)
     if ($newValue === '') throw new ApiException('请填写更正后的内容');
 
     $oldMap = array('address' => 'address', 'healthCertExpiry' => 'health_cert_expiry', 'phone' => 'phone');
-    if (in_array($field, array('idFront', 'idBack', 'photo', 'healthCert'), true)) {
+    if (in_array($field, array('idFront', 'idBack', 'photo', 'healthCert', 'rookieCert'), true)) {
         $old = (string)staff_files($staff)[$field];
     } else {
         $old = (string)$staff[$oldMap[$field]];
@@ -434,7 +437,7 @@ function api_staff_save_me($in)
 
     if (isset($in['files']) && is_array($in['files'])) {
         $files = staff_files($staff);
-        $labels = array('idFront' => '身份证正面照片', 'idBack' => '身份证反面照片', 'photo' => '白底一寸照', 'healthCert' => '健康证');
+        $labels = array('idFront' => '身份证正面照片', 'idBack' => '身份证反面照片', 'photo' => '白底一寸照', 'healthCert' => '健康证', 'rookieCert' => '萌新站截图');
         $changed = false;
         foreach ($labels as $key => $label) {
             if (!isset($in['files'][$key]) || is_array($in['files'][$key])) continue;
@@ -504,6 +507,8 @@ function message_out($r, $meId)
 function api_message_list($in)
 {
     $acc = require_login();
+    /* 历史公告补齐为站内消息，保证原生端信箱可见 */
+    if (function_exists('notice_message_app_request') && notice_message_app_request()) notice_message_lazy($acc['staff_id']);
     /* 个人提醒失败重试：打开信箱时顺带补发（内部静默，不影响消息列表） */
     if (function_exists('feishu_webhook_tick')) feishu_webhook_tick();
     try {
@@ -566,6 +571,7 @@ function api_message_unread($in)
 {
     $acc = require_login();
     try {
+        if (function_exists('notice_message_app_request') && notice_message_app_request()) notice_message_lazy($acc['staff_id']);
         /* 员工关怀：沿页面访问惰性推进生日通知（同人同年只发一次） */
         if (function_exists('birthday_tick')) birthday_tick();
         /* 效期临期：沿页面访问惰性推送到期前 30 分钟推送（无 cron 时的既有机制） */
@@ -585,6 +591,7 @@ function api_message_unread_list($in)
 {
     $acc = require_login();
     try {
+        if (function_exists('notice_message_app_request') && notice_message_app_request()) notice_message_lazy($acc['staff_id']);
         if (function_exists('birthday_tick')) birthday_tick();
         if (function_exists('feishu_webhook_tick')) feishu_webhook_tick();
         $st = db()->prepare("SELECT id, type, title, link, created_at FROM messages WHERE staff_id = ? AND read_at IS NULL AND type <> 'private' ORDER BY created_at DESC LIMIT 50");

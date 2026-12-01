@@ -187,12 +187,12 @@
       body.appendChild(info);
 
       body.appendChild(U.el('div', { class: 'field', style: { marginTop: '12px' } }, [
-        U.el('label', { class: 'label', text: '报销原因' }),
+        U.el('span', { class: 'field-label', text: '报销原因' }),
         U.el('div', { class: 'small', style: { whiteSpace: 'pre-wrap', lineHeight: '1.7' }, text: c.reason })
       ]));
 
       if (c.attachments && c.attachments.length) {
-        var att = U.el('div', { class: 'field', style: { marginTop: '12px' } }, [U.el('label', { class: 'label', text: '附件' })]);
+        var att = U.el('div', { class: 'field', style: { marginTop: '12px' } }, [U.el('span', { class: 'field-label', text: '附件' })]);
         c.attachments.forEach(function (f) {
           att.appendChild(U.el('button', {
             class: 'btn btn-ghost btn-sm btn-block', type: 'button', style: { marginBottom: '6px', justifyContent: 'flex-start' },
@@ -236,7 +236,7 @@
         return;
       }
       var input = U.el('textarea', { class: 'textarea', rows: 3, maxlength: 200, placeholder: '请填写驳回原因（必填，200 字以内）' });
-      var body = U.el('div', { class: 'field' }, [U.el('label', { class: 'label', text: '驳回原因' }), input]);
+      var body = U.el('div', { class: 'field' }, [U.el('span', { class: 'field-label', text: '驳回原因' }), input]);
       UI.openModal({
         title: '驳回报销', body: body,
         footer: [

@@ -55,18 +55,70 @@ function salary_amounts($in)
     return $out;
 }
 
+/* 月份归一：接受 2026-11 / 2026/11 / 2026年11月 / 202611，统一输出 YYYY-MM */
+function salary_month_norm($raw)
+{
+    $s = trim((string)$raw);
+    if ($s === '') return '';
+    $s = str_replace(array('年', '月', '/', '.'), '-', $s);
+    $s = trim($s, '-');
+    if (preg_match('/^(\d{4})-(\d{1,2})$/', $s, $m)) {
+        $y = (int)$m[1];
+        $mo = (int)$m[2];
+    } elseif (preg_match('/^(\d{4})(\d{2})$/', $s, $m)) {
+        $y = (int)$m[1];
+        $mo = (int)$m[2];
+    } else {
+        return '';
+    }
+    if ($y < 2000 || $y > 2100 || $mo < 1 || $mo > 12) return '';
+    return sprintf('%04d-%02d', $y, $mo);
+}
+
+function salary_month_in($in, $required = true)
+{
+    $raw = in_str($in, 'month', 20);
+    $norm = salary_month_norm($raw);
+    if ($norm === '') {
+        if ($required) throw new ApiException('月份格式不正确，请使用 YYYY-MM');
+        return $raw;
+    }
+    return $norm;
+}
+
+/* 旧数据可能存成 2026-1 / 2026/01 / 2026年1月 / 202601，精确查不到时逐个回查 */
+function salary_month_variants($month)
+{
+    if (!preg_match('/^(\d{4})-(\d{2})$/', (string)$month, $m)) return array((string)$month);
+    $y = $m[1];
+    $mi = (int)$m[2];
+    return array_values(array_unique(array(
+        $month,
+        $y . '-' . $mi,
+        $y . '/' . sprintf('%02d', $mi),
+        $y . '/' . $mi,
+        $y . '年' . $mi . '月',
+        $y . sprintf('%02d', $mi)
+    )));
+}
+
 function salary_row($staffId, $month)
 {
+    $norm = salary_month_norm($month);
+    if ($norm === '') $norm = (string)$month;
     $st = db()->prepare('SELECT * FROM salaries WHERE staff_id = ? AND month = ?');
-    $st->execute(array($staffId, $month));
-    $row = $st->fetch();
-    return $row ? $row : null;
+    foreach (salary_month_variants($norm) as $v) {
+        $st->execute(array($staffId, $v));
+        $row = $st->fetch();
+        if ($row) return $row;
+    }
+    return null;
 }
 
 function api_salary_get($in)
 {
     $acc = require_login();
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $row = salary_row($acc['staff_id'], $month);
     if (!$row) return null;
     if ($row['pay_status'] !== 'published' && $row['pay_status'] !== 'paid') return null;
@@ -77,15 +129,22 @@ function api_salary_get($in)
 function api_salary_my_months($in)
 {
     $acc = require_login();
-    $st = db()->prepare("SELECT month FROM salaries WHERE staff_id = ? AND pay_status IN ('published','paid') ORDER BY month DESC");
+    $st = db()->prepare("SELECT month FROM salaries WHERE staff_id = ? AND pay_status IN ('published','paid') AND hidden = 0 ORDER BY month DESC");
     $st->execute(array($acc['staff_id']));
-    return $st->fetchAll(PDO::FETCH_COLUMN);
+    $months = array();
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+        $m = salary_month_norm($raw);
+        if ($m !== '') $months[$m] = true;
+    }
+    $months = array_keys($months);
+    rsort($months);
+    return $months;
 }
 
 function api_salary_list($in)
 {
     require_admin();
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $rows = active_staff_rows();
     $list = array();
     foreach ($rows as $s) {
@@ -107,7 +166,7 @@ function api_salary_save($in)
 {
     $acc = require_admin();
     $staffId = in_str($in, 'staffId', 16);
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $staff = staff_by_id($staffId);
     if (!$staff) throw new ApiException('档案不存在', 'NOT_FOUND', 404);
     if (!preg_match('/^\d{4}-\d{2}$/', $month)) throw new ApiException('月份格式不正确');
@@ -210,7 +269,7 @@ function api_salary_delete_draft($in)
 {
     require_admin();
     $staffId = in_str($in, 'staffId', 16);
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $row = salary_row($staffId, $month);
     if (!$row) return array('ok' => true);
     if ($row['pay_status'] !== 'draft') throw new ApiException('已发布的薪资不可删除，请先撤回');
@@ -222,7 +281,7 @@ function api_salary_delete_draft($in)
 function api_salary_publish($in)
 {
     $acc = require_admin();
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $rows = active_staff_rows();
     $missing = array();
     foreach ($rows as $s) {
@@ -252,7 +311,7 @@ function api_salary_publish($in)
 function api_salary_withdraw($in)
 {
     $acc = require_admin();
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $st = db()->prepare("SELECT * FROM salaries WHERE month = ? AND pay_status = 'published'");
     $st->execute(array($month));
     $rows = $st->fetchAll();
@@ -273,7 +332,7 @@ function api_salary_mark_paid($in)
 {
     require_admin();
     $staffId = in_str($in, 'staffId', 16);
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $row = salary_row($staffId, $month);
     if (!$row) throw new ApiException('请先保存该员工薪资');
     if ($row['pay_status'] !== 'published') throw new ApiException('请先发布薪资');
@@ -649,7 +708,7 @@ function api_salary_import($in)
 function api_salary_copy_last($in)
 {
     $acc = require_admin();
-    $month = in_str($in, 'month', 7);
+    $month = salary_month_in($in);
     $prev = date('Y-m', strtotime($month . '-01 -1 month'));
     $cols = salary_copy_columns();
     $count = 0;

@@ -113,35 +113,38 @@
     }
 
     function itemRow(s, readOnly, isPast) {
-      var row = U.el('div', { style: { display: 'flex', gap: '12px', padding: '12px 14px', borderTop: '1px solid var(--line)' } });
-      row.appendChild(U.el('div', { style: { minWidth: '58px', textAlign: 'center', color: isPast ? 'var(--ink-3)' : 'var(--brand, #E10600)' } }, [
-        U.el('div', { style: { fontWeight: '700', fontSize: '16px' }, text: s.startTime || '--:--' }),
-        U.el('div', { class: 'small muted', text: s.endTime || '' })
+      var row = U.el('div', { class: 'data-row' });
+      row.appendChild(U.el('div', {
+        class: 'data-row-actions',
+        style: { flexDirection: 'column', alignItems: 'center', gap: '0', minWidth: '58px', color: isPast ? 'var(--ink-3)' : 'var(--brand)' }
+      }, [
+        U.el('div', { class: 'strong mono', text: s.startTime || '--:--' }),
+        U.el('div', { class: 'small muted mono', text: s.endTime || '' })
       ]));
-      var info = U.el('div', { style: { flex: '1', minWidth: '0' } });
-      var titleLine = U.el('div', { class: 'strong' }, [document.createTextNode(s.title)]);
+      var info = U.el('div', { class: 'data-row-main' });
+      var titleLine = U.el('div', { class: 'data-row-title' }, [document.createTextNode(s.title)]);
       if (s.isInvited) {
-        titleLine.appendChild(U.el('span', {
-          class: 'badge', style: { marginLeft: '6px', fontSize: '11px', background: 'var(--warn-tint)', color: 'var(--warn)' },
-          text: '邀请'
-        }));
+        titleLine.appendChild(UI.badge('邀请', 'warn'));
       }
       info.appendChild(titleLine);
       var meta = [];
       if (s.location) meta.push('地点：' + s.location);
       if (state.scope === 'all' || s.isInvited) meta.push('创建人：' + (s.creatorName || s.staffName || ''));
-      if (meta.length) info.appendChild(U.el('div', { class: 'small muted', text: meta.join(' · ') }));
-      if (s.remark) info.appendChild(U.el('div', { class: 'small', style: { marginTop: '4px', whiteSpace: 'pre-wrap' }, text: s.remark }));
+      if (meta.length) info.appendChild(U.el('div', { class: 'data-row-meta', text: meta.join(' · ') }));
+      if (s.remark) info.appendChild(U.el('div', { class: 'data-row-note', text: s.remark }));
       var extras = ['提醒：' + remindLabel(s.remindMinutes)];
       if ((s.participants || []).length) {
         extras.push('关联人：' + s.participants.map(function (p) { return p.name; }).join('、'));
       }
-      info.appendChild(U.el('div', { class: 'small muted', style: { marginTop: '4px' }, text: extras.join(' · ') }));
+      info.appendChild(U.el('div', { class: 'data-row-meta', text: extras.join(' · ') }));
       row.appendChild(info);
 
       var isOwner = s.isOwner === undefined ? (s.staffId === myId) : !!s.isOwner;
       if (!readOnly && isOwner) {
-        var ops = U.el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
+        var ops = U.el('div', {
+          class: 'data-row-actions',
+          style: { flexDirection: 'column', gap: '4px', alignItems: 'flex-end' }
+        });
         ops.appendChild(U.el('button', {
           class: 'btn-text', type: 'button', text: '编辑',
           onclick: function () { openForm(s); }
@@ -197,27 +200,27 @@
         }).join('')
         : '<div class="small muted" style="padding:6px 2px;">暂无可选的在职员工</div>';
       form.innerHTML =
-        '<div class="field"><label class="label">标题 <i class="req">*</i></label>' +
+        '<div class="field"><span class="field-label">标题 <i class="req">*</i></span>' +
         '<input class="input" name="title" maxlength="60" placeholder="如：门店周会、盘点、面试" value="' + (s ? U.esc(s.title) : '') + '"></div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">日期 <i class="req">*</i></label>' +
+        '<div class="field"><span class="field-label">日期 <i class="req">*</i></span>' +
         '<input class="input" type="date" name="date" min="' + today + '" value="' + (s ? s.date : today) + '"></div>' +
-        '<div class="field"><label class="label">开始时间 <i class="req">*</i></label>' +
+        '<div class="field"><span class="field-label">开始时间 <i class="req">*</i></span>' +
         '<input class="input" type="time" name="startTime" value="' + (s ? s.startTime : '09:00') + '"></div>' +
         '</div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">结束时间</label>' +
+        '<div class="field"><span class="field-label">结束时间</span>' +
         '<input class="input" type="time" name="endTime" value="' + (s && s.endTime ? s.endTime : '') + '"></div>' +
-        '<div class="field"><label class="label">提醒</label>' +
+        '<div class="field"><span class="field-label">提醒</span>' +
         '<select class="select" name="remindMinutes">' +
         remindOptions(s ? s.remindMinutes : 15) + '</select></div>' +
         '</div>' +
-        '<div class="field"><label class="label">地点</label>' +
+        '<div class="field"><span class="field-label">地点</span>' +
         '<input class="input" name="location" maxlength="60" placeholder="选填，如：门店二楼办公室" value="' + (s ? U.esc(s.location || '') : '') + '"></div>' +
-        '<div class="field"><label class="label">关联人</label>' +
+        '<div class="field"><span class="field-label">关联人</span>' +
         '<div class="small muted" style="margin-bottom:6px;">可选本店在职员工，被关联人可查看日程并收到提醒（最多 20 人）。</div>' +
         '<div style="max-height:170px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px;">' + partHtml + '</div></div>' +
-        '<div class="field"><label class="label">备注</label>' +
+        '<div class="field"><span class="field-label">备注</span>' +
         '<textarea class="textarea" name="remark" maxlength="120" placeholder="选填，如：准备本周排班与损耗数据">' + (s ? U.esc(s.remark || '') : '') + '</textarea></div>';
 
       UI.openModal({

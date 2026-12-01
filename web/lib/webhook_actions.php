@@ -1157,15 +1157,26 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
 
     $info = store_info();
     $inserted = 0;
+    $groups = array();
     foreach ($rows as $r) {
-        /* 分组提醒：整组已完成时不再推送 */
+        /* 分组提醒：按母提醒 + 执行日期聚合，交给下面的分组推送统一处理 */
         if (!empty($r['parent_id'])) {
-            try {
-                $gs = db()->prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN i2.status = 'approved' THEN 1 ELSE 0 END) AS approved FROM task_instances i2 INNER JOIN task_templates t2 ON t2.id = i2.template_id WHERE t2.parent_id = ? AND i2.period_date = ?");
-                $gs->execute(array($r['parent_id'], $r['period_date']));
-                $g = $gs->fetch();
-                if ($g && (int)$g['total'] > 0 && (int)$g['approved'] >= (int)$g['total']) continue;
-            } catch (Exception $e) { /* 忽略，按未完成处理 */ }
+            $gkey = (string)$r['parent_id'] . '|' . (string)$r['period_date'];
+            if (!isset($groups[$gkey])) {
+                $groups[$gkey] = array(
+                    'parentId' => (string)$r['parent_id'],
+                    'periodDate' => (string)$r['period_date'],
+                    'groupTitle' => isset($r['group_title']) && $r['group_title'] !== '' ? (string)$r['group_title'] : (string)$r['title'],
+                    'deadlineAt' => (string)$r['deadline_at'],
+                    'assignees' => array()
+                );
+            }
+            if (strtotime((string)$r['deadline_at']) > strtotime($groups[$gkey]['deadlineAt'])) {
+                $groups[$gkey]['deadlineAt'] = (string)$r['deadline_at'];
+            }
+            $assigneeName = isset($r['assignee_name']) ? display_name($r['assignee_name'], isset($r['assignee_nickname']) ? $r['assignee_nickname'] : '') : '';
+            if ($assigneeName !== '') $groups[$gkey]['assignees'][$assigneeName] = true;
+            continue;
         }
         $payload = array(
             'event' => 'reminder.overdue',
@@ -1188,6 +1199,49 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
         $payload['text'] = feishu_apply_template($cfg['templates']['reminderOverdue'], $payload, feishu_reminder_text($payload));
         $key = 'reminder.overdue|' . $r['template_id'] . '|' . $r['period_date'] . '|public';
         if (feishu_webhook_insert('reminder.overdue', $key, $payload, 'task_instance', (string)$r['id'], $cfg['maxRetries'], $now)) {
+            $inserted++;
+        }
+    }
+
+    /* 分组提醒逾期：整组只推一条，任务名称取母提醒标题，避免逐个子提醒推送时看不到母任务名称 */
+    foreach ($groups as $g) {
+        try {
+            $gs = db()->prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN i2.status = 'approved' THEN 1 ELSE 0 END) AS approved FROM task_instances i2 INNER JOIN task_templates t2 ON t2.id = i2.template_id WHERE t2.parent_id = ? AND i2.period_date = ?");
+            $gs->execute(array($g['parentId'], $g['periodDate']));
+            $sum = $gs->fetch();
+        } catch (Exception $e) {
+            continue;
+        }
+        $total = $sum ? (int)$sum['total'] : 0;
+        $approved = ($sum && $sum['approved'] !== null) ? (int)$sum['approved'] : 0;
+        if ($total <= 0 || $approved >= $total) continue;   /* 整组已完成：不再推送 */
+
+        $payload = array(
+            'event' => 'reminder.overdue',
+            'eventLabel' => '提醒已逾期',
+            'title' => '门店提醒已逾期',
+            'taskTitle' => $g['groupTitle'],
+            'groupTitle' => $g['groupTitle'],
+            'reminderId' => $g['parentId'],
+            'taskId' => 0,
+            'groupId' => $g['parentId'],
+            'periodDate' => $g['periodDate'],
+            'deadlineAt' => $g['deadlineAt'],
+            'deadlineText' => substr($g['deadlineAt'], 5, 11),
+            'assignee' => implode('、', array_keys($g['assignees'])),
+            'storeName' => $info['shortName'],
+            'storeCode' => $info['code'],
+            'pendingCount' => $total - $approved,
+            'approvedCount' => $approved,
+            'totalCount' => $total,
+            'progressText' => $approved . '/' . $total,
+            'page' => 'tasks',
+            'link' => 'tasks.html?tab=reminder',
+            'sentAt' => $now
+        );
+        $payload['text'] = feishu_apply_template($cfg['templates']['reminderOverdue'], $payload, feishu_reminder_text($payload));
+        $key = 'reminder.overdue.group|' . $g['parentId'] . '|' . $g['periodDate'] . '|public';
+        if (feishu_webhook_insert('reminder.overdue', $key, $payload, 'task_group', $g['parentId'], $cfg['maxRetries'], $now)) {
             $inserted++;
         }
     }

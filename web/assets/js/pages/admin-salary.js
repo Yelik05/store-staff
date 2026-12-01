@@ -40,6 +40,13 @@
       U.el('p', { text: '先保存草稿，整月发布后员工端才可见；发布当天可撤回。' })
     ]);
     var actions = U.el('div', { class: 'page-actions' });
+    if (Auth.isSuper()) {
+      actions.appendChild(U.el('button', {
+        class: 'btn btn-ghost btn-sm', type: 'button',
+        html: UI.icon('upload', 15) + '<span>导入薪资</span>',
+        onclick: function () { ImportFlow.pick('salary', load); }
+      }));
+    }
     head.appendChild(actions);
     content.appendChild(head);
 
@@ -206,13 +213,13 @@
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
 
       var incomeHtml = INCOME.map(function (f) {
-        return '<div class="field"><label class="label">' + f.label + '</label>' +
+        return '<div class="field"><label class="field-label">' + f.label + '</label>' +
           '<input class="input money-input" type="number" min="0" step="0.01" name="' + f.key + '" value="' + U.num(s[f.key]) + '"></div>';
       }).join('');
       var dedHtml = DEDUCTION.map(function (f) {
-        var reason = f.reason ? '<div class="field" data-reason="' + f.key + '"><label class="label">' + f.label + '事由 <i class="req">*</i></label>' +
+        var reason = f.reason ? '<div class="field" data-reason="' + f.key + '"><label class="field-label">' + f.label + '事由 <i class="req">*</i></label>' +
           '<input class="input" name="' + f.reason + '" value="' + U.esc(s[f.reason] || '') + '" placeholder="扣款大于 0 时必填"></div>' : '';
-        return '<div class="field"><label class="label">' + f.label + '</label>' +
+        return '<div class="field"><label class="field-label">' + f.label + '</label>' +
           '<input class="input money-input" type="number" min="0" step="0.01" name="' + f.key + '" value="' + U.num(s[f.key]) + '"></div>' + reason;
       }).join('');
 
@@ -224,17 +231,17 @@
         '</div>' +
         '<h4 class="form-section-title">出勤信息</h4>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">应出勤天数</label><input class="input" type="number" min="0" max="31" name="shouldDays" value="' + U.num(s.shouldDays) + '"></div>' +
-        '<div class="field" data-field="actualDays"><label class="label">实际出勤天数 <i class="req">*</i></label><input class="input" type="number" min="0" max="31" name="actualDays" value="' + U.num(s.actualDays) + '"><div class="hint">不含请假日，发布前必填。</div><div class="error-text"></div></div>' +
-        '<div class="field" data-field="totalHours"><label class="label">总工时 <i class="req">*</i></label><input class="input" type="number" min="0" step="0.01" name="totalHours" value="' + U.num(s.totalHours) + '"><div class="hint">用于核对工时与实发工资，发布前必填。</div><div class="error-text"></div></div>' +
+        '<div class="field"><label class="field-label">应出勤天数</label><input class="input" type="number" min="0" max="31" name="shouldDays" value="' + U.num(s.shouldDays) + '"></div>' +
+        '<div class="field" data-field="actualDays"><label class="field-label">实际出勤天数 <i class="req">*</i></label><input class="input" type="number" min="0" max="31" name="actualDays" value="' + U.num(s.actualDays) + '"><div class="hint">不含请假日，发布前必填。</div><div class="error-text"></div></div>' +
+        '<div class="field" data-field="totalHours"><label class="field-label">总工时 <i class="req">*</i></label><input class="input" type="number" min="0" step="0.01" name="totalHours" value="' + U.num(s.totalHours) + '"><div class="hint">用于核对工时与实发工资，发布前必填。</div><div class="error-text"></div></div>' +
         '</div>' +
         '<h4 class="form-section-title">收入项目</h4>' +
         '<div class="form-grid two">' + incomeHtml + '</div>' +
         '<h4 class="form-section-title">扣款项目</h4>' +
         '<div class="form-grid two">' + dedHtml + '</div>' +
         '<h4 class="form-section-title">其他</h4>' +
-        '<div class="field"><label class="label">发放日期</label><input class="input" type="date" name="payDate" value="' + (s.payDate || '') + '"></div>' +
-        '<div class="field"><label class="label">备注（≤100 字）</label><textarea class="textarea" name="remark" maxlength="100">' + U.esc(s.remark || '') + '</textarea></div>' +
+        '<div class="field"><label class="field-label">发放日期</label><input class="input" type="date" name="payDate" value="' + (s.payDate || '') + '"></div>' +
+        '<div class="field"><label class="field-label">备注（≤100 字）</label><textarea class="textarea" name="remark" maxlength="100">' + U.esc(s.remark || '') + '</textarea></div>' +
         (salary && salary.payStatus === 'published' ? '<div class="alert alert-warn">该员工薪资已发布，修改后员工端立即可见，修改动作将写入操作日志。</div>' : '');
 
       function recalc() {

@@ -11,10 +11,6 @@
       location.replace('contacts.html');
       return;
     }
-    if (staffId === ses.staffId) {
-      location.replace('profile.html');
-      return;
-    }
 
     var main = Layout.staffShell({ title: '用户主页', active: 'profile', back: 'contacts.html' }, UI.skeleton(3));
     var profile = null;
@@ -37,40 +33,50 @@
       main.innerHTML = '';
       var p = profile;
       main.appendChild(headCard(p));
-      /* 健康证与本月休息记录同一行并排；窄屏自动改为上下排列，避免挤压变形 */
-      var duo = U.el('div', { class: 'user-duo' });
-      duo.appendChild(healthCard(p));
-      duo.appendChild(leaveCard(p));
-      main.appendChild(duo);
+      /* 顺序：联系方式 → 健康证 → 萌新站 → 证书展示 → 本月休息记录 → 量化分 */
+      main.appendChild(healthCard(p));
+      main.appendChild(rookieCard(p));
+      main.appendChild(certCard(p));
+      main.appendChild(leaveCard(p));
       main.appendChild(scoreCard(p));
       main.appendChild(U.el('p', {
         class: 'text-center small muted',
-        text: p.isSuper ? '超管可见敏感资料与证件，查看与修改会写入操作日志。' : '页面仅展示公开基础信息，身份证号与证件附件不对外展示。'
+        text: '页面展示公开基础信息、健康证与证书公示；身份证号、住址等敏感资料不对外展示。'
       }));
     }
 
     function headCard(p) {
       var card = U.el('div', { class: 'card' });
-      var actions = U.el('div', { class: 'flex gap-8 wrap', style: { marginTop: '12px' } });
+      var actions = U.el('div', { style: { marginTop: '12px' } });
+      /* 拨号与发送消息平分两格 */
+      var contactRow = U.el('div', {
+        style: { display: 'grid', gridTemplateColumns: p.isSelf ? '1fr' : '1fr 1fr', gap: '8px' }
+      });
       if (p.phone) {
-        actions.appendChild(U.el('a', { class: 'btn btn-ghost btn-sm', href: 'tel:' + p.phone, text: '拨号' }));
+        contactRow.appendChild(U.el('a', { class: 'btn btn-ghost btn-block', href: 'tel:' + p.phone, text: '拨号' }));
       }
-      actions.appendChild(U.el('button', {
-        class: 'btn btn-primary btn-sm', type: 'button', text: '发送消息',
-        onclick: function () { openCompose(p); }
-      }));
+      if (!p.isSelf) {
+        contactRow.appendChild(U.el('button', {
+          class: 'btn btn-primary btn-block', type: 'button', text: '发送消息',
+          onclick: function () { openCompose(p); }
+        }));
+      }
+      if (contactRow.children.length) actions.appendChild(contactRow);
+
+      var manageRow = U.el('div', { class: 'flex gap-8 wrap', style: { marginTop: '8px' } });
       if (p.canEdit) {
-        actions.appendChild(U.el('button', {
+        manageRow.appendChild(U.el('button', {
           class: 'btn btn-ghost btn-sm', type: 'button', text: '编辑资料',
           onclick: function () { openEdit(p); }
         }));
       }
       if (p.canScore) {
-        actions.appendChild(U.el('button', {
+        manageRow.appendChild(U.el('button', {
           class: 'btn btn-ghost btn-sm', type: 'button', text: '增加/扣除量化分',
           onclick: function () { openAdjust(p); }
         }));
       }
+      if (manageRow.children.length) actions.appendChild(manageRow);
 
       card.appendChild(U.el('div', { class: 'card-body' }, [
         U.el('div', { class: 'flex gap-12', style: { alignItems: 'center' } }, [
@@ -121,37 +127,79 @@
       if (p.isSuper) {
         if (p.health.verifiedByName) body.appendChild(infoRow('核验人', p.health.verifiedByName));
         if (p.health.remark) body.appendChild(infoRow('核验备注', p.health.remark, true));
-        var acts = U.el('div', { class: 'flex gap-8 wrap', style: { marginTop: '10px' } });
-        if (p.health.certKey) {
-          acts.appendChild(U.el('button', {
-            class: 'btn btn-ghost btn-sm', type: 'button', text: '查看健康证',
-            onclick: function () {
-              api.getFileUrl(p.health.certKey).then(function (url) {
-                if (!url) { UI.toast('文件已失效', 'error'); return; }
-                UI.pdfViewer({ url: url, title: '健康证 · ' + p.name });
-                Store.log('查看健康证', p.name, '用户主页');
-              });
-            }
-          }));
-        }
-        if (p.health.material) {
-          acts.appendChild(U.el('button', {
-            class: 'btn btn-ghost btn-sm', type: 'button', text: '查看核验附件',
-            onclick: function () {
-              api.getFileUrl(p.health.material.key).then(function (url) {
-                if (!url) { UI.toast('文件已失效', 'error'); return; }
-                var isPdf = /pdf/i.test(p.health.material.type || '') || /\.pdf$/i.test(p.health.material.name || '');
-                if (isPdf) UI.pdfViewer({ url: url, title: '核验附件 · ' + p.name });
-                else UI.imageViewer({ url: url, title: '核验附件 · ' + p.name });
-                Store.log('查看核验附件', p.name, '用户主页');
-              });
-            }
-          }));
-        }
-        if (acts.children.length) body.appendChild(acts);
       }
+
+      /* 证件图片与核验图片：对全员公示 */
+      var media = U.el('div', {
+        style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '10px' }
+      });
+      media.appendChild(mediaTile('健康证图片', p.health.certKey, '健康证 · ' + p.name));
+      media.appendChild(mediaTile('核验图片', p.health.material ? p.health.material.key : '', '核验图片 · ' + p.name));
+      body.appendChild(media);
+
       card.appendChild(body);
       return card;
+    }
+
+    /* 萌新站公示：健康证卡片下方 */
+    function rookieCard(p) {
+      var done = !!p.rookieKey;
+      var card = U.el('div', { class: 'card' });
+      card.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('div', { class: 'card-title', text: '萌新站' }),
+        UI.badge(done ? '已完成' : '未完成', done ? 'success' : 'muted')
+      ]));
+      var body = U.el('div', { class: 'card-body tight' });
+      body.appendChild(mediaTile('萌新站截图', p.rookieKey, '萌新站 · ' + p.name));
+      card.appendChild(body);
+      return card;
+    }
+
+    /* 图片公示块：图片直接预览，PDF 提供查看按钮 */
+    function mediaTile(label, key, title) {
+      var box = U.el('div', {
+        style: { border: '1px solid var(--line-2)', borderRadius: '10px', overflow: 'hidden', background: 'var(--bg-2)' }
+      });
+      box.appendChild(U.el('div', {
+        class: 'small muted',
+        style: { padding: '6px 8px', borderBottom: '1px solid var(--line-2)', background: 'var(--card)' },
+        text: label
+      }));
+      var stage = U.el('div', {
+        style: {
+          height: '110px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+          color: 'var(--ink-3)', fontSize: '12px'
+        },
+        text: '未上传'
+      });
+      box.appendChild(stage);
+      if (!key) return box;
+      stage.textContent = '加载中…';
+      stage.style.padding = '0';
+      api.getFileUrl(key).then(function (url) {
+        if (!url) { stage.textContent = '文件已失效'; return; }
+        stage.innerHTML = '';
+        if (/\.pdf($|\?)/i.test(key)) {
+          stage.appendChild(U.el('button', {
+            class: 'btn btn-ghost btn-sm', type: 'button', text: '查看 PDF',
+            onclick: function () {
+              UI.pdfViewer({ url: url, title: title });
+              Store.log('查看' + label, title, '用户主页');
+            }
+          }));
+        } else {
+          var img = U.el('img', {
+            src: url, alt: title,
+            style: { width: '100%', height: '110px', objectFit: 'cover', display: 'block', cursor: 'zoom-in' }
+          });
+          img.addEventListener('click', function () {
+            UI.imageViewer({ url: url, title: title });
+            Store.log('查看' + label, title, '用户主页');
+          });
+          stage.appendChild(img);
+        }
+      }).catch(function () { stage.textContent = '加载失败'; });
+      return box;
     }
 
     function leaveCard(p) {
@@ -214,6 +262,73 @@
       return card;
     }
 
+    /* 证书展示：全员可见，按岗位 / 进阶 / 其他分页 */
+    function certCard(p) {
+      var card = U.el('div', { class: 'card' });
+      var list = p.certificates || [];
+      card.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('div', { class: 'card-title', text: '证书展示' }),
+        U.el('span', { class: 'small muted', text: '共 ' + list.length + ' 本' })
+      ]));
+      var body = U.el('div', { class: 'card-body' });
+      if (!list.length) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂未获得证书' }));
+        card.appendChild(body);
+        return card;
+      }
+
+      var categories = [
+        { key: 'post', label: '岗位证书' },
+        { key: 'advanced', label: '进阶证书' },
+        { key: 'other', label: '其他' }
+      ];
+      var active = 'post';
+      var tabs = U.el('div', { class: 'tabs', style: { marginBottom: '10px' } });
+      var gridBox = U.el('div');
+
+      categories.forEach(function (t) {
+        var count = list.filter(function (x) { return x.category === t.key; }).length;
+        tabs.appendChild(U.el('button', {
+          class: 'tab' + (active === t.key ? ' active' : ''), type: 'button',
+          text: t.label + (count ? ' ' + count : ''),
+          dataset: { tab: t.key },
+          onclick: function () {
+            active = t.key;
+            U.$$('.tab', tabs).forEach(function (x) { x.classList.toggle('active', x.dataset.tab === active); });
+            paint();
+          }
+        }));
+      });
+      body.appendChild(tabs);
+      body.appendChild(gridBox);
+
+      function paint() {
+        gridBox.innerHTML = '';
+        var items = list.filter(function (x) { return x.category === active; });
+        if (!items.length) {
+          gridBox.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '该分类暂无证书' }));
+          return;
+        }
+        var grid = U.el('div', { class: 'cert-grid' });
+        items.forEach(function (c) {
+          var img = U.el('img', { alt: c.name });
+          var item = U.el('button', { class: 'cert-item', type: 'button' }, [img, U.el('span', { text: c.name })]);
+          api.getFileUrl(c.certKey).then(function (url) { if (url) img.src = url; });
+          item.addEventListener('click', function () {
+            api.getFileUrl(c.certKey).then(function (url) {
+              if (!url) { UI.toast('证书图片已失效', 'error'); return; }
+              UI.imageViewer({ url: url, title: c.name + ' · ' + p.name });
+            });
+          });
+          grid.appendChild(item);
+        });
+        gridBox.appendChild(grid);
+      }
+      paint();
+      card.appendChild(body);
+      return card;
+    }
+
     function infoRow(label, value, block) {
       return U.el('div', { class: 'info-row' + (block ? ' block' : '') }, [
         U.el('span', { class: 'info-label', text: label }),
@@ -238,9 +353,9 @@
       });
       var counter = U.el('div', { class: 'hint', text: '0 / 500' });
       input.addEventListener('input', function () { counter.textContent = input.value.length + ' / 500'; });
-      var body = U.el('div', {}, [
+      var body = U.el('div', { class: 'form-stack' }, [
         U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: '发送给 ' + name }),
+          U.el('span', { class: 'field-label', text: '发送给 ' + name }),
           input,
           counter
         ]),
@@ -285,26 +400,26 @@
       form.innerHTML =
         '<div class="alert alert-info">超级管理员可修改全部信息与证件。姓名、手机号、身份证号变更会同步登录账号，并写入操作日志。</div>' +
         '<div class="form-grid two">' +
-        '<div class="field" data-field="name"><label class="label">姓名 <i class="req">*</i></label><input class="input" name="name" value="' + U.esc(p.name) + '"><div class="error-text"></div></div>' +
-        '<div class="field" data-field="phone"><label class="label">手机号 <i class="req">*</i></label><input class="input mono" name="phone" value="' + U.esc(p.phone || '') + '"><div class="error-text"></div></div>' +
+        '<div class="field" data-field="name"><label class="field-label">姓名 <i class="req">*</i></label><input class="input" name="name" value="' + U.esc(p.name) + '"><div class="error-text"></div></div>' +
+        '<div class="field" data-field="phone"><label class="field-label">手机号 <i class="req">*</i></label><input class="input mono" name="phone" value="' + U.esc(p.phone || '') + '"><div class="error-text"></div></div>' +
         '</div>' +
-        '<div class="field" data-field="idCard"><label class="label">身份证号</label><input class="input mono" name="idCard" value="' + U.esc(p.idCard || '') + '"><div class="hint">修改后同步更新出生日期与性别。</div><div class="error-text"></div></div>' +
-        '<div class="field"><label class="label">现居住地址</label><input class="input" name="address" value="' + U.esc(p.address || '') + '"></div>' +
+        '<div class="field" data-field="idCard"><label class="field-label">身份证号</label><input class="input mono" name="idCard" value="' + U.esc(p.idCard || '') + '"><div class="hint">修改后同步更新出生日期与性别。</div><div class="error-text"></div></div>' +
+        '<div class="field"><label class="field-label">现居住地址</label><input class="input" name="address" value="' + U.esc(p.address || '') + '"></div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">岗位</label><select class="select" name="position">' + positions + '</select></div>' +
-        '<div class="field"><label class="label">用工性质</label><select class="select" name="employmentType">' + types + '</select></div>' +
+        '<div class="field"><label class="field-label">岗位</label><select class="select" name="position">' + positions + '</select></div>' +
+        '<div class="field"><label class="field-label">用工性质</label><select class="select" name="employmentType">' + types + '</select></div>' +
         '</div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">入职日期</label><input class="input" type="date" name="hireDate" value="' + (p.hireDate || '') + '"></div>' +
-        '<div class="field"><label class="label">紧急联系人</label><input class="input" name="emergency" value="' + U.esc(p.emergency || '') + '" placeholder="姓名 手机号"></div>' +
+        '<div class="field"><label class="field-label">入职日期</label><input class="input" type="date" name="hireDate" value="' + (p.hireDate || '') + '"></div>' +
+        '<div class="field"><label class="field-label">紧急联系人</label><input class="input" name="emergency" value="' + U.esc(p.emergency || '') + '" placeholder="姓名 手机号"></div>' +
         '</div>' +
-        '<div class="field"><label class="label">飞书 ID</label><input class="input mono" name="feishuId" value="' + U.esc(p.feishuId || '') + '" placeholder="open_id / user_id，选填"></div>' +
-        '<div class="field"><label class="label">飞书工号</label><input class="input mono" name="feishuEmpNo" value="' + U.esc(p.feishuEmpNo || '') + '" placeholder="飞书侧唯一，选填"></div>' +
+        '<div class="field"><label class="field-label">飞书 ID</label><input class="input mono" name="feishuId" value="' + U.esc(p.feishuId || '') + '" placeholder="open_id / user_id，选填"></div>' +
+        '<div class="field"><label class="field-label">飞书工号</label><input class="input mono" name="feishuEmpNo" value="' + U.esc(p.feishuEmpNo || '') + '" placeholder="飞书侧唯一，选填"></div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">身份证有效期至</label><input class="input" type="date" name="idCardExpiry" value="' + (p.idCardExpiry || '') + '"></div>' +
-        '<div class="field"><label class="label">健康证有效期至</label><input class="input" type="date" name="healthCertExpiry" value="' + (p.healthCertExpiry || '') + '"></div>' +
+        '<div class="field"><label class="field-label">身份证有效期至</label><input class="input" type="date" name="idCardExpiry" value="' + (p.idCardExpiry || '') + '"></div>' +
+        '<div class="field"><label class="field-label">健康证有效期至</label><input class="input" type="date" name="healthCertExpiry" value="' + (p.healthCertExpiry || '') + '"></div>' +
         '</div>' +
-        '<div class="field"><label class="label">备注</label><textarea class="textarea" name="remark" maxlength="200">' + U.esc(p.remark || '') + '</textarea></div>' +
+        '<div class="field"><label class="field-label">备注</label><textarea class="textarea" name="remark" maxlength="200">' + U.esc(p.remark || '') + '</textarea></div>' +
         '<div class="hint">证件照片：选择新文件后需点击「保存」，保存完成即生效。</div>';
 
       [
@@ -333,7 +448,7 @@
           });
         });
         form.appendChild(U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: cfg.label }),
+          U.el('span', { class: 'field-label', text: cfg.label }),
           U.el('div', { class: 'flex gap-8', style: { alignItems: 'center' } }, [pick, tip])
         ]));
       });
@@ -395,12 +510,12 @@
       form.innerHTML =
         '<div class="alert alert-info">加减分将写入本月量化分记录与操作日志，并给对方发送站内通知。单次范围 ±1 至 ±5 分。</div>' +
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">操作</label><select class="select" name="action">' +
+        '<div class="field"><label class="field-label">操作</label><select class="select" name="action">' +
         '<option value="add">加分</option><option value="minus">扣分</option></select></div>' +
-        '<div class="field" data-field="value"><label class="label">分值 <i class="req">*</i></label>' +
+        '<div class="field" data-field="value"><label class="field-label">分值 <i class="req">*</i></label>' +
         '<input class="input mono" name="value" type="number" min="1" max="5" step="0.5" value="1"><div class="error-text"></div></div>' +
         '</div>' +
-        '<div class="field" data-field="reason"><label class="label">原因 <i class="req">*</i></label>' +
+        '<div class="field" data-field="reason"><label class="field-label">原因 <i class="req">*</i></label>' +
         '<textarea class="textarea" name="reason" maxlength="120" placeholder="例如：主动补位、拾金不昧、服务获顾客表扬"></textarea><div class="error-text"></div></div>';
       UI.openModal({
         title: '量化分调整 · ' + p.name,

@@ -85,24 +85,28 @@
         return;
       }
 
+      var listCard = U.el('div', { class: 'card' });
       list.forEach(function (c) {
-        var card = U.el('div', { class: 'card', style: { marginBottom: '10px', cursor: 'pointer' } });
-        card.appendChild(U.el('div', { class: 'card-body' }, [
-          U.el('div', { class: 'flex-between', style: { gap: '8px', alignItems: 'flex-start' } }, [
-            U.el('div', { style: { minWidth: '0' } }, [
-              U.el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '4px' } }, [
-                UI.badge(c.categoryName, 'info'),
-                statusBadge(c.status)
-              ]),
-              U.el('div', { class: 'strong', style: { fontSize: '18px' }, text: U.money(c.amount) }),
-              U.el('div', { class: 'small muted', style: { marginTop: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, text: c.reason })
+        var row = U.el('div', { class: 'data-row data-row-link', role: 'button', tabindex: '0' }, [
+          U.el('div', { class: 'data-row-main' }, [
+            U.el('div', { class: 'chip-line', style: { marginBottom: '4px' } }, [
+              UI.badge(c.categoryName, 'info'),
+              statusBadge(c.status)
             ]),
-            U.el('div', { class: 'small muted', style: { flex: 'none' }, text: U.fmtTime(c.createdAt).slice(0, 16) })
+            U.el('div', { class: 'data-row-title mono', text: U.money(c.amount) }),
+            U.el('div', { class: 'data-row-meta', text: c.reason })
+          ]),
+          U.el('div', { class: 'data-row-actions' }, [
+            U.el('span', { class: 'small muted nowrap', text: U.fmtTime(c.createdAt).slice(0, 16) })
           ])
-        ]));
-        card.addEventListener('click', function () { openDetail(c); });
-        main.appendChild(card);
+        ]);
+        row.addEventListener('click', function () { openDetail(c); });
+        row.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(c); }
+        });
+        listCard.appendChild(row);
       });
+      main.appendChild(listCard);
     }
 
     /* ---------- 详情 ---------- */
@@ -134,12 +138,12 @@
       body.appendChild(info);
 
       body.appendChild(U.el('div', { class: 'field', style: { marginTop: '12px' } }, [
-        U.el('label', { class: 'label', text: '报销原因' }),
+        U.el('span', { class: 'field-label', text: '报销原因' }),
         U.el('div', { class: 'small', style: { whiteSpace: 'pre-wrap', lineHeight: '1.7' }, text: c.reason })
       ]));
 
       if (c.attachments && c.attachments.length) {
-        var att = U.el('div', { class: 'field', style: { marginTop: '12px' } }, [U.el('label', { class: 'label', text: '附件' })]);
+        var att = U.el('div', { class: 'field', style: { marginTop: '12px' } }, [U.el('span', { class: 'field-label', text: '附件' })]);
         c.attachments.forEach(function (f) {
           att.appendChild(U.el('button', {
             class: 'btn btn-ghost btn-sm btn-block', type: 'button', style: { marginBottom: '6px', justifyContent: 'flex-start' },
@@ -237,8 +241,8 @@
       var bankName = U.el('input', { class: 'input', placeholder: '开户银行，如 中国建设银行福州分行' });
       var holderName = U.el('input', { class: 'input', placeholder: '持卡人姓名' });
       var bankRow = U.el('div', { class: 'field', style: { display: 'none' } }, [
-        U.el('label', { class: 'label', text: '开户银行' }), bankName,
-        U.el('label', { class: 'label', style: { marginTop: '8px' }, text: '持卡人姓名' }), holderName
+        U.el('span', { class: 'field-label', text: '开户银行' }), bankName,
+        U.el('span', { class: 'field-label', style: { marginTop: '8px' }, text: '持卡人姓名' }), holderName
       ]);
       var defaultChk = U.el('input', { type: 'checkbox' });
       var editingPayeeId = '';
@@ -267,7 +271,7 @@
 
       var payeeBox = U.el('div', { class: 'field' }, [
         U.el('div', { class: 'flex-between', style: { marginBottom: '6px' } }, [
-          U.el('label', { class: 'label', style: { margin: 0 }, text: '收款信息' }),
+          U.el('span', { class: 'field-label', style: { margin: 0 }, text: '收款信息' }),
           U.el('button', {
             class: 'btn-text', type: 'button', text: '管理收款方式',
             onclick: function (e) { e.preventDefault(); openPayees(); }
@@ -275,10 +279,10 @@
         ]),
         payeePick,
         U.el('div', { class: 'field', style: { marginTop: '8px' } }, [
-          U.el('label', { class: 'label', text: '收款方式' }), typeSel
+          U.el('span', { class: 'field-label', text: '收款方式' }), typeSel
         ]),
         U.el('div', { class: 'field', style: { marginTop: '8px' } }, [
-          U.el('label', { class: 'label', text: '收款账号' }), account
+          U.el('span', { class: 'field-label', text: '收款账号' }), account
         ]),
         bankRow,
         U.el('label', { class: 'small', style: { display: 'flex', gap: '6px', alignItems: 'center', marginTop: '8px', fontWeight: '400' } }, [
@@ -286,11 +290,11 @@
         ])
       ]);
 
-      form.appendChild(U.el('div', { class: 'field' }, [U.el('label', { class: 'label', text: '报销分类' }), catSel]));
-      form.appendChild(U.el('div', { class: 'field' }, [U.el('label', { class: 'label', text: '报销金额（元）' }), amount]));
-      form.appendChild(U.el('div', { class: 'field' }, [U.el('label', { class: 'label', text: '报销原因' }), reason]));
+      form.appendChild(U.el('div', { class: 'field' }, [U.el('span', { class: 'field-label', text: '报销分类' }), catSel]));
+      form.appendChild(U.el('div', { class: 'field' }, [U.el('span', { class: 'field-label', text: '报销金额（元）' }), amount]));
+      form.appendChild(U.el('div', { class: 'field' }, [U.el('span', { class: 'field-label', text: '报销原因' }), reason]));
       form.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '附件（小票 / 发票 / 支付凭证）' }),
+        U.el('span', { class: 'field-label', text: '附件（小票 / 发票 / 支付凭证）' }),
         U.el('div', { style: { marginBottom: '6px' } }, [uploadBtn, fileInput]),
         fileList
       ]));

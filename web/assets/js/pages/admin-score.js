@@ -271,8 +271,8 @@
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
         '<div class="form-grid two">' +
-        '<div class="field"><label class="label">分值</label><input class="input" type="number" name="value" value="1" min="-5" max="5" step="1"><div class="hint">范围 ±1 至 ±5。</div></div>' +
-        '<div class="field"><label class="label">事由 <i class="req">*</i></label><input class="input" name="reason" maxlength="50" placeholder="必填，如：顾客表扬"></div>' +
+        '<div class="field"><label class="field-label">分值</label><input class="input" type="number" name="value" value="1" min="-5" max="5" step="1"><div class="hint">范围 ±1 至 ±5。</div></div>' +
+        '<div class="field"><label class="field-label">事由 <i class="req">*</i></label><input class="input" name="reason" maxlength="50" placeholder="必填，如：顾客表扬"></div>' +
         '</div>';
       var addBtn = U.el('button', { class: 'btn btn-primary btn-sm', type: 'submit', text: '添加' });
       form.appendChild(addBtn);

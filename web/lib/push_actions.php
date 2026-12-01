@@ -36,6 +36,10 @@ function api_notify_feed($in)
     if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
 
     $staffId = (string)$staff['id'];
+    /* 仅 App 请求把公告补投为站内消息；网页端保持原有公告页行为 */
+    if (function_exists('notice_message_app_request') && notice_message_app_request()) {
+        notice_message_lazy($staffId);
+    }
     $today = today_d();
     $now = time();
     $events = array();
@@ -138,9 +142,13 @@ function api_notify_feed($in)
             FROM notices n
             LEFT JOIN notice_reads r ON r.notice_id = n.id AND r.staff_id = ?
             WHERE n.status = 'published' AND r.id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM messages m
+                  WHERE m.staff_id = ? AND m.type = 'notice' AND m.ref_id = n.id
+              )
             ORDER BY n.pinned DESC, n.published_at DESC
             LIMIT 10");
-        $st->execute(array($staffId));
+        $st->execute(array($staffId, $staffId));
         foreach ($st->fetchAll() as $r) {
             $events[] = notify_event_out(
                 'notice:' . $r['id'],

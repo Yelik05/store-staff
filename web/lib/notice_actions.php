@@ -56,6 +56,7 @@ function notice_activate_due()
             $activated++;
             /* 到点真正发布时投递飞书 webhook；失败不影响发布 */
             if (function_exists('feishu_webhook_notice_publish')) feishu_webhook_notice_publish($id, true);
+            notice_message_update_by_id($id);
         }
     }
     return $activated;
@@ -285,6 +286,9 @@ function api_notice_admin_save($in)
         if ($status === 'published' && $old['status'] !== 'published' && function_exists('feishu_webhook_notice_publish')) {
             feishu_webhook_notice_publish($old['id'], $old['status'] === 'scheduled');
         }
+        /* 已发布公告的编辑要同步消息正文；改为非发布状态时移除对应消息 */
+        if ($status === 'published') notice_message_update_by_id($old['id']);
+        else notice_message_remove($old['id']);
         return array('id' => $old['id']);
     }
 
@@ -296,6 +300,7 @@ function api_notice_admin_save($in)
     if ($status === 'published' && function_exists('feishu_webhook_notice_publish')) {
         feishu_webhook_notice_publish($nid, false);
     }
+    if ($status === 'published') notice_message_update_by_id($nid);
     return array('id' => $nid);
 }
 
@@ -308,6 +313,7 @@ function api_notice_admin_withdraw($in)
     notice_require_manage($r['category']);
     $st = db()->prepare("UPDATE notices SET status='withdrawn', updated_at=? WHERE id=?");
     $st->execute(array(now_dt(), $r['id']));
+    notice_message_remove($r['id']);
     audit_log('撤回通知', $r['category'], $r['title']);
     return array('status' => 'withdrawn');
 }
@@ -321,6 +327,7 @@ function api_notice_admin_delete($in)
     if (!$r) throw new ApiException('通知不存在', 'NOT_FOUND', 404);
     $st = db()->prepare('DELETE FROM notices WHERE id = ?');
     $st->execute(array($r['id']));
+    notice_message_remove($r['id']);
     audit_log('删除通知', $r['category'], $r['title']);
     return array('ok' => true);
 }
@@ -364,4 +371,137 @@ function api_notice_admin_readers($in)
         'readCount' => count($readers),
         'unreadCount' => count($unread)
     );
+}
+
+/* ---------------- 公告 → 站内消息 ----------------
+ * 原生端（安卓/iOS）只有信箱，没有独立公告页；已发布公告通过 messages(type=notice) 投递，
+ * 保证两端都能看到完整正文。消息 id 由公告 id + 员工 id 决定，可重复执行（幂等）。
+ */
+
+function notice_message_id($noticeId, $staffId)
+{
+    return 'N' . substr(strtoupper(hash('sha256', $noticeId . '|' . $staffId)), 0, 31);
+}
+
+/* 旧库 messages.body 仍是 VARCHAR(500)，未执行迁移时截断，避免公告正文写入失败 */
+function notice_message_body($body)
+{
+    static $limit = null;
+    if ($limit === null) {
+        $limit = 480;
+        try {
+            $st = db()->query("SHOW COLUMNS FROM messages LIKE 'body'");
+            $col = $st->fetch();
+            $type = ($col && isset($col['Type'])) ? strtolower($col['Type']) : '';
+            if ($type !== '' && strpos($type, 'varchar') === false && strpos($type, 'text') !== false) {
+                $limit = 5000;
+            }
+        } catch (Exception $e) {
+            $limit = 480;
+        }
+    }
+    $len = function_exists('mb_strlen') ? mb_strlen($body, 'UTF-8') : strlen($body);
+    if ($len <= $limit) return $body;
+    $cut = function_exists('mb_substr') ? mb_substr($body, 0, $limit - 12, 'UTF-8') : substr($body, 0, $limit - 12);
+    return $cut . '…（完整内容见公告）';
+}
+
+function notice_message_upsert($notice, $staffIds)
+{
+    if (!$notice || empty($staffIds)) return 0;
+    $title = (string)$notice['title'];
+    if (function_exists('mb_substr')) $title = mb_substr($title, 0, 60, 'UTF-8');
+    $body = notice_message_body((string)$notice['body']);
+    $link = 'notice.html?id=' . rawurlencode((string)$notice['id']);
+    $created = !empty($notice['published_at']) ? $notice['published_at']
+        : (!empty($notice['created_at']) ? $notice['created_at'] : now_dt());
+    $sql = 'INSERT INTO messages (id, staff_id, type, title, body, link, ref_id, read_at, created_at) '
+        . 'VALUES (?,?,?,?,?,?,?,NULL,?) '
+        . 'ON DUPLICATE KEY UPDATE title=VALUES(title), body=VALUES(body), link=VALUES(link)';
+    $st = db()->prepare($sql);
+    $count = 0;
+    foreach ($staffIds as $sid) {
+        try {
+            $st->execute(array(notice_message_id($notice['id'], $sid), $sid, 'notice', $title, $body, $link, $notice['id'], $created));
+            $count++;
+        } catch (Exception $e) {
+            /* 旧库缺少 messages 表/列时不阻断公告本身 */
+        }
+    }
+    return $count;
+}
+
+function notice_message_update($notice)
+{
+    if (!$notice || (isset($notice['status']) && $notice['status'] !== 'published')) return 0;
+    try {
+        $title = (string)$notice['title'];
+        if (function_exists('mb_substr')) $title = mb_substr($title, 0, 60, 'UTF-8');
+        $body = notice_message_body((string)$notice['body']);
+        $link = 'notice.html?id=' . rawurlencode((string)$notice['id']);
+        $st = db()->prepare("UPDATE messages SET title = ?, body = ?, link = ? WHERE type = 'notice' AND ref_id = ?");
+        $st->execute(array($title, $body, $link, (string)$notice['id']));
+        return $st->rowCount();
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+
+/* 已投递过的公告消息同步最新正文；未投递则留给 App 请求时惰性补齐 */
+function notice_message_update_by_id($noticeId)
+{
+    try {
+        $st = db()->prepare("SELECT * FROM notices WHERE id = ? AND status = 'published'");
+        $st->execute(array((string)$noticeId));
+        $notice = $st->fetch();
+        if (!$notice) {
+            notice_message_remove($noticeId);
+            return 0;
+        }
+        return notice_message_update($notice);
+    } catch (Exception $e) {
+        return 0;
+    }
+}
+
+/* 只对 App 请求投递公告消息，网页端仍走原有公告页，行为不变 */
+function notice_message_app_request()
+{
+    return function_exists('app_token_header_value') && app_token_header_value() !== '';
+}
+
+function notice_message_remove($noticeId)
+{
+    try {
+        $st = db()->prepare("DELETE FROM messages WHERE type = 'notice' AND ref_id = ?");
+        $st->execute(array((string)$noticeId));
+    } catch (Exception $e) {
+        /* 消息表缺失时忽略 */
+    }
+}
+
+/* 历史公告惰性补齐：只补最近 N 天，避免一次性制造大量未读 */
+function notice_message_lazy($staffId, $days = 30)
+{
+    if ((string)$staffId === '') return 0;
+    try {
+        $from = date('Y-m-d H:i:s', time() - 86400 * max(1, (int)$days));
+        $st = db()->prepare("SELECT n.* FROM notices n
+            WHERE n.status = 'published'
+              AND COALESCE(n.published_at, n.created_at) >= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM messages m
+                  WHERE m.staff_id = ? AND m.type = 'notice' AND m.ref_id = n.id
+              )
+            ORDER BY n.published_at DESC, n.created_at DESC
+            LIMIT 50");
+        $st->execute(array($from, (string)$staffId));
+        $rows = $st->fetchAll();
+        if (!$rows) return 0;
+        $count = 0;
+        foreach ($rows as $n) $count += notice_message_upsert($n, array((string)$staffId));
+        return $count;
+    } catch (Exception $e) {
+        return 0;
+    }
 }

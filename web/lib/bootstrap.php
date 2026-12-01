@@ -36,9 +36,20 @@ function app_config()
     return $cfg;
 }
 
-function db()
+/* 开发模式：config.php 的 app.debug = true 或定义 APP_DEBUG 常量；开启后接口错误会附带真实 SQL 错误 */
+function app_debug_enabled()
 {
-    static $pdo = null;
+    if (defined('APP_DEBUG')) return (bool)APP_DEBUG;
+    try {
+        $cfg = app_config();
+        return !empty($cfg['app']['debug']);
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+function db()
+{    static $pdo = null;
     if ($pdo instanceof PDO) return $pdo;
     $cfg = app_config();
     $c = $cfg['db'];
@@ -57,32 +68,164 @@ function db()
     return $pdo;
 }
 
+/* ---------------- Cookie 与「记住我」持久登录 ----------------
+ * 说明：PHP 会话文件可能被服务器回收、会话 Cookie 在部分设备关闭浏览器后也会丢失，
+ * 因此“记住我”不再只依赖 PHP 会话：额外下发一枚签名 Cookie，用于在会话丢失后恢复登录。
+ * 所有 Cookie 使用兼容 PHP 7.3 以下版本的参数写法，避免旧主机上设置静默失败。
+ */
+
+function app_is_https()
+{
+    if (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off') return true;
+    if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https') return true;
+    return false;
+}
+
+function app_cookie_write($name, $value, $expires)
+{
+    $secure = app_is_https();
+    if (PHP_VERSION_ID >= 70300) {
+        @setcookie($name, $value, array(
+            'expires' => $expires,
+            'path' => '/',
+            'domain' => '',
+            'secure' => $secure,
+            'httponly' => true,
+            'samesite' => 'Lax'
+        ));
+        return;
+    }
+    /* PHP 7.3 以下不支持数组参数，SameSite 通过 path 附加 */
+    @setcookie($name, $value, $expires, '/; samesite=Lax', '', $secure, true);
+}
+
+function app_cookie_clear($name)
+{
+    $secure = app_is_https();
+    if (PHP_VERSION_ID >= 70300) {
+        @setcookie($name, '', array(
+            'expires' => time() - 42000,
+            'path' => '/',
+            'domain' => '',
+            'secure' => $secure,
+            'httponly' => true,
+            'samesite' => 'Lax'
+        ));
+        return;
+    }
+    @setcookie($name, '', time() - 42000, '/; samesite=Lax', '', $secure, true);
+}
+
+function remember_cookie_name()
+{
+    return 'TSSTAFFRM';
+}
+
+function remember_ttl_seconds()
+{
+    return 7 * 86400;
+}
+
+/* 签名密钥由本机配置派生，无需额外文件或环境变量，配置不变则密钥稳定 */
+function remember_secret()
+{
+    static $secret = null;
+    if ($secret !== null) return $secret;
+    $cfg = app_config();
+    $db = isset($cfg['db']) ? $cfg['db'] : array();
+    $app = isset($cfg['app']) ? $cfg['app'] : array();
+    $secret = hash('sha256', 'tastien-remember|'
+        . (isset($db['name']) ? $db['name'] : '') . '|'
+        . (isset($db['user']) ? $db['user'] : '') . '|'
+        . (isset($db['pass']) ? $db['pass'] : '') . '|'
+        . (isset($app['session_name']) ? $app['session_name'] : 'TSSTAFFSID'));
+    return $secret;
+}
+
+function remember_value($accountId, $expires)
+{
+    $payload = $accountId . '.' . $expires;
+    return $payload . '.' . hash_hmac('sha256', $payload, remember_secret());
+}
+
+function remember_issue($acc)
+{
+    if (!$acc || empty($acc['id'])) return;
+    $expires = time() + remember_ttl_seconds();
+    app_cookie_write(remember_cookie_name(), remember_value((string)$acc['id'], $expires), $expires);
+}
+
+function remember_clear()
+{
+    app_cookie_clear(remember_cookie_name());
+}
+
+/**
+ * 会话丢失（浏览器重启、会话文件被回收）时，凭签名 Cookie 恢复登录态。
+ * 返回 true 表示已恢复。
+ */
+function remember_restore()
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) return false;
+    if (!empty($_SESSION['account_id'])) return false;
+    $raw = isset($_COOKIE[remember_cookie_name()]) ? (string)$_COOKIE[remember_cookie_name()] : '';
+    if ($raw === '') return false;
+
+    $parts = explode('.', $raw);
+    if (count($parts) !== 3) { remember_clear(); return false; }
+    list($accId, $expires, $sign) = $parts;
+    if (!ctype_digit($expires) || (int)$expires <= time()) { remember_clear(); return false; }
+    $expect = hash_hmac('sha256', $accId . '.' . $expires, remember_secret());
+    if (!hash_equals($expect, (string)$sign)) { remember_clear(); return false; }
+
+    $acc = account_by_id($accId);
+    if (!$acc || $acc['status'] === 'disabled') { remember_clear(); return false; }
+
+    session_regenerate_id(true);
+    $_SESSION = array(
+        'account_id' => $acc['id'],
+        'role' => $acc['role'],
+        'staff_id' => $acc['staff_id'],
+        'name' => $acc['name'],
+        'phone' => $acc['phone'],
+        'login_at' => date('c'),
+        'remember' => true
+    );
+    return true;
+}
+
 function app_session_start()
 {
     if (session_status() === PHP_SESSION_ACTIVE) return;
     $cfg = app_config();
     $name = isset($cfg['app']['session_name']) ? $cfg['app']['session_name'] : 'TSSTAFFSID';
     session_name($name);
-    $secure = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off');
-    session_set_cookie_params(array(
-        'lifetime' => 0,
-        'path' => '/',
-        'domain' => '',
-        'secure' => $secure,
-        'httponly' => true,
-        'samesite' => 'Lax'
-    ));
-    @ini_set('session.use_strict_mode', '1');
-    @ini_set('session.gc_maxlifetime', '604800');
-    @session_start();
-    if (!empty($_SESSION['remember'])) {
-        @setcookie(session_name(), session_id(), array(
-            'expires' => time() + 7 * 86400,
+    $secure = app_is_https();
+    if (PHP_VERSION_ID >= 70300) {
+        session_set_cookie_params(array(
+            'lifetime' => 0,
             'path' => '/',
+            'domain' => '',
             'secure' => $secure,
             'httponly' => true,
             'samesite' => 'Lax'
         ));
+    } else {
+        session_set_cookie_params(0, '/; samesite=Lax', '', $secure, true);
+    }
+    @ini_set('session.use_strict_mode', '1');
+    @ini_set('session.gc_maxlifetime', '604800');
+    @session_start();
+
+    /* 会话丢失时用持久 Cookie 恢复；恢复后继续走“记住我”的续期逻辑 */
+    if (empty($_SESSION['account_id'])) remember_restore();
+
+    if (!empty($_SESSION['remember'])) {
+        app_cookie_write(session_name(), session_id(), time() + remember_ttl_seconds());
+        /* 滑动续期：每次访问刷新记住登录有效期，只要持续使用就不会掉线 */
+        if (!empty($_SESSION['account_id'])) {
+            remember_issue(array('id' => $_SESSION['account_id']));
+        }
     }
 }
 
@@ -172,6 +315,8 @@ function session_destroy_now()
         $p = session_get_cookie_params();
         @setcookie(session_name(), '', time() - 42000, $p['path'], $p['domain'], $p['secure'], $p['httponly']);
     }
+    /* 账号停用/注销时同步清掉持久登录凭据，避免自动恢复到失效账号 */
+    remember_clear();
     @session_destroy();
 }
 
@@ -262,6 +407,8 @@ function default_settings()
         'expiry' => array('healthCert' => 30, 'idCard' => 60),
         /* 门店默认打烊时间：标记「默认打烊到期」的原物料统一取该时刻 */
         'expiryCloseTime' => '23:00',
+        /* 综合星级：平台综合评分（0 ~ 5） */
+        'platformRating' => 0,
         'positions' => positions_list(),
         'employmentTypes' => array('全职', '兼职', '小时工'),
         'healthDisclosure' => array('enabled' => false, 'fullName' => false),
@@ -280,6 +427,15 @@ function default_settings()
             'events' => array('system' => true, 'task' => true, 'private' => true, 'birthday' => true, 'shift' => true)
         ),
         'birthdayCare' => array('enabled' => true, 'template' => ''),
+        /* 飞鹅云打印机：效期标签打印（仅超管可配置） */
+        'feiePrinter' => array(
+            'enabled' => false,
+            'user' => '',
+            'ukey' => '',
+            'sn' => '',
+            'paper' => 'label50x30',
+            'copies' => 1
+        ),
         'shiftReminder' => '',
         'siteTitle' => '塔斯汀门店人员管理系统',
         'noticeText' => "一、处理目的：本页信息仅用于门店人事管理、排班与薪资发放，不用于其他用途，不向第三方提供。\n二、信息范围：姓名、性别、身份证号、出生日期、手机号、现居住地址、岗位、用工性质、入职日期、紧急联系人、身份证与健康证影像、白底一寸照。\n三、保存期限：在职期间长期保存，离职后保存 24 个月，到期归档并删除证件影像与住址。\n四、可见人员：你本人与门店管理组（店长、店助、值班经理）。其他员工无法查看。\n五、你的权利：可随时查看本人全部信息、申请更正信息，离职后可联系店长申请删除历史档案。",
@@ -348,7 +504,7 @@ function staff_files($row)
 {
     $f = json_field($row['files_json'], array());
     $out = array();
-    foreach (array('idFront', 'idBack', 'photo', 'healthCert') as $k) {
+    foreach (array('idFront', 'idBack', 'photo', 'healthCert', 'rookieCert') as $k) {
         $out[$k] = isset($f[$k]) ? (string)$f[$k] : '';
     }
     return $out;
@@ -425,13 +581,21 @@ function push_message($staffId, $type, $title, $body = '', $link = '', $refId = 
 function staff_out($r)
 {
     if (!$r) return null;
+    $avatar = isset($r['avatar']) ? (string)$r['avatar'] : '';
+    $feishuEmpNo = isset($r['feishu_emp_no']) ? (string)$r['feishu_emp_no'] : '';
+    $empNo = $r['emp_no'] ? (string)$r['emp_no'] : '';
+    if ($avatar === '') $avatarUrl = '';
+    elseif (preg_match('#^https?://#i', $avatar)) $avatarUrl = $avatar;
+    else $avatarUrl = app_public_url('uploads/' . ltrim($avatar, '/'));
     return array(
         'id' => $r['id'],
         'name' => $r['name'],
         'nickname' => isset($r['nickname']) ? $r['nickname'] : '',
         'feishuId' => isset($r['feishu_id']) ? $r['feishu_id'] : '',
-        'feishuEmpNo' => isset($r['feishu_emp_no']) ? $r['feishu_emp_no'] : '',
-        'avatar' => isset($r['avatar']) ? $r['avatar'] : '',
+        'feishuEmpNo' => $feishuEmpNo,
+        'avatar' => $avatar,
+        'avatarUrl' => $avatarUrl,
+        'displayEmpNo' => $feishuEmpNo !== '' ? $feishuEmpNo : $empNo,
         'displayName' => display_name($r['name'], isset($r['nickname']) ? $r['nickname'] : ''),
         'gender' => $r['gender'],
         'idCard' => $r['id_card'] ? $r['id_card'] : '',
@@ -444,7 +608,7 @@ function staff_out($r)
         'idCardExpiry' => $r['id_card_expiry'] ? $r['id_card_expiry'] : '',
         'healthCertExpiry' => $r['health_cert_expiry'] ? $r['health_cert_expiry'] : '',
         'emergency' => $r['emergency'],
-        'empNo' => $r['emp_no'] ? $r['emp_no'] : '',
+        'empNo' => $empNo,
         'status' => $r['status'],
         'remark' => $r['remark'],
         'createdAt' => iso($r['created_at']),
@@ -766,7 +930,7 @@ function id_card_valid($id)
 
 function normalize_files($files)
 {
-    $out = array('idFront' => '', 'idBack' => '', 'photo' => '', 'healthCert' => '');
+    $out = array('idFront' => '', 'idBack' => '', 'photo' => '', 'healthCert' => '', 'rookieCert' => '');
     if (!is_array($files)) return $out;
     foreach ($out as $k => $v) {
         if (isset($files[$k]) && is_string($files[$k])) {

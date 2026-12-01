@@ -108,12 +108,12 @@ function api_staff_profile($in)
         'expiry' => $staff['health_cert_expiry'] ? $staff['health_cert_expiry'] : '',
         'days' => $info['health']['days'],
         'state' => $info['health']['state'],
-        'certKey' => $isSuper ? $certKey : '',
+        'certKey' => $certKey,
         'verify' => $latest ? array(
             'result' => $latest['result'],
             'verifiedAt' => iso($latest['verified_at'])
         ) : null,
-        'material' => ($isSuper && $latest) ? hcv_material_out($latest) : null,
+        'material' => $latest ? hcv_material_out($latest) : null,
         'remark' => ($isSuper && $latest) ? $latest['remark'] : '',
         'verifiedByName' => ($isSuper && $latest) ? $latest['verified_name'] : ''
     );
@@ -140,6 +140,16 @@ function api_staff_profile($in)
         }
     }
 
+    /* 证书：对全员公开展示 */
+    $certificates = array();
+    try {
+        $st = db()->prepare("SELECT * FROM staff_certificates WHERE staff_id = ? ORDER BY FIELD(category,'post','advanced','other'), created_at ASC");
+        $st->execute(array($staff['id']));
+        foreach ($st->fetchAll() as $c) $certificates[] = cert_out($c);
+    } catch (Exception $e) {
+        /* 未执行迁移时不影响主页其他信息 */
+    }
+
     $out = array(
         'id' => $staff['id'],
         'name' => $staff['name'],
@@ -157,7 +167,9 @@ function api_staff_profile($in)
         'isSuper' => $isSuper,
         'canEdit' => $isSuper && !$isSelf,
         'canScore' => $isSuper && !$isSelf,
+        'rookieKey' => isset($files['rookieCert']) ? $files['rookieCert'] : '',
         'health' => $health,
+        'certificates' => $certificates,
         'leaves' => array(
             'month' => $month,
             'used' => $stats['used'],
@@ -415,13 +427,14 @@ function api_staff_update($in)
     return array('ok' => true);
 }
 
-/* 门店通讯录：全体在职员工可查看 */
+/* 门店人员：全体在职员工可查看 */
 function api_staff_contacts($in)
 {
     require_login();
-    $rows = db()->query("SELECT id, name, nickname, avatar, position, phone, emp_no, feishu_emp_no, employment_type FROM staff WHERE status = 'active' ORDER BY FIELD(position, '店长', '店助', '值班经理', '店员'), name")->fetchAll();
+    $rows = db()->query("SELECT id, name, nickname, avatar, position, phone, emp_no, feishu_emp_no, employment_type, hire_date, health_cert_expiry, files_json FROM staff WHERE status = 'active' ORDER BY FIELD(position, '店长', '店助', '值班经理', '店员'), name")->fetchAll();
     $list = array();
     foreach ($rows as $r) {
+        $files = staff_files($r);
         $list[] = array(
             'id' => $r['id'],
             'name' => $r['name'],
@@ -432,7 +445,10 @@ function api_staff_contacts($in)
             'phone' => $r['phone'],
             'empNo' => $r['emp_no'] ? $r['emp_no'] : '',
             'feishuEmpNo' => isset($r['feishu_emp_no']) ? $r['feishu_emp_no'] : '',
-            'employmentType' => $r['employment_type']
+            'employmentType' => $r['employment_type'],
+            'hireDate' => $r['hire_date'] ? $r['hire_date'] : '',
+            'healthCertExpiry' => $r['health_cert_expiry'] ? $r['health_cert_expiry'] : '',
+            'rookieDone' => $files['rookieCert'] !== ''
         );
     }
     return array('list' => $list, 'store' => store_info());
@@ -543,7 +559,7 @@ function api_corrections_resolve($in)
         } elseif ($c['field'] === 'healthCertExpiry') {
             if (diff_days($c['new_value'], today_d()) < 0) throw new ApiException('健康证有效期已过期，无法采纳');
             $col = 'health_cert_expiry';
-        } elseif (in_array($c['field'], array('idFront', 'idBack', 'photo', 'healthCert'), true)) {
+        } elseif (in_array($c['field'], array('idFront', 'idBack', 'photo', 'healthCert', 'rookieCert'), true)) {
             $checked = normalize_files(array($c['field'] => $c['new_value']));
             $key = $checked[$c['field']];
             $okExt = $c['field'] === 'healthCert' ? '/\.(pdf|jpe?g|png|webp)$/i' : '/\.(jpe?g|png|webp)$/i';

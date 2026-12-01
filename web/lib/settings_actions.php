@@ -88,6 +88,7 @@ function api_dashboard($in)
         'score' => array('entered' => $scoreEntered, 'published' => $scorePublished, 'total' => $activeCount),
         'leaves' => array('pending' => $pendingLeaves, 'cancel' => $cancelLeaves, 'list' => $pendingLeaves),
         'corrections' => array('count' => $correctionCount, 'list' => $corrections),
+        'certificates' => cert_summary_data(),
         'staffTotals' => array('active' => $activeCount, 'pending' => $pendingCount, 'resigned' => $resignedCount, 'total' => count($staffRows))
     );
 }
@@ -95,7 +96,13 @@ function api_dashboard($in)
 function api_settings_get($in)
 {
     require_login();
-    return settings_data();
+    $settings = settings_data();
+    $acc = current_account();
+    /* 飞鹅 UKEY 属于敏感凭证：仅超级管理员可见 */
+    if ((!$acc || $acc['role'] !== 'superadmin') && isset($settings['feiePrinter'])) {
+        $settings['feiePrinter']['ukey'] = '';
+    }
+    return $settings;
 }
 
 function api_settings_save($in)
@@ -146,6 +153,21 @@ function api_settings_save($in)
         if (array_key_exists('enabled', $patch['birthdayCare'])) $bc['enabled'] = !empty($patch['birthdayCare']['enabled']);
         if (isset($patch['birthdayCare']['template'])) $bc['template'] = str_limit((string)$patch['birthdayCare']['template'], 1000);
         $settings['birthdayCare'] = $bc;
+    }
+    if (isset($patch['feiePrinter']) && is_array($patch['feiePrinter'])) {
+        $fp = isset($settings['feiePrinter']) && is_array($settings['feiePrinter']) ? $settings['feiePrinter'] : array();
+        if (array_key_exists('enabled', $patch['feiePrinter'])) $fp['enabled'] = !empty($patch['feiePrinter']['enabled']);
+        foreach (array('user' => 64, 'ukey' => 64, 'sn' => 64) as $k => $max) {
+            if (isset($patch['feiePrinter'][$k])) $fp[$k] = str_limit(trim((string)$patch['feiePrinter'][$k]), $max);
+        }
+        if (isset($patch['feiePrinter']['paper'])) {
+            $paper = (string)$patch['feiePrinter']['paper'];
+            if (in_array($paper, array('label40x30', 'label50x30', 'label60x40', 'ticket58', 'ticket80'), true)) {
+                $fp['paper'] = $paper;
+            }
+        }
+        if (isset($patch['feiePrinter']['copies'])) $fp['copies'] = max(1, min(10, (int)$patch['feiePrinter']['copies']));
+        $settings['feiePrinter'] = $fp;
     }
     /* 站点标题：空串表示未配置，读取时回退默认标题 */
     if (array_key_exists('shiftReminder', $patch)) {
@@ -993,7 +1015,7 @@ function api_data_clear($in)
     $pdo = db();
     $pdo->beginTransaction();
     try {
-        foreach (array('expiry_records', 'expiry_materials', 'expiry_categories', 'feedback_replies', 'feedbacks', 'birthday_greetings', 'health_cert_verifications', 'reimburse_claims', 'staff_payees', 'task_instances', 'task_templates', 'salaries', 'scores', 'leaves', 'shift_requests', 'notice_reads', 'notices', 'schedule_participants', 'schedules', 'daily_shifts', 'attendance_daily', 'attendance', 'corrections', 'audit_logs', 'messages', 'webhook_push_logs') as $t) {
+        foreach (array('expiry_records', 'expiry_materials', 'expiry_categories', 'feedback_replies', 'feedbacks', 'birthday_greetings', 'health_cert_verifications', 'reimburse_claims', 'staff_payees', 'task_instances', 'task_templates', 'salaries', 'scores', 'leaves', 'shift_requests', 'notice_reads', 'notices', 'schedule_participants', 'schedules', 'daily_shifts', 'attendance_daily', 'attendance', 'corrections', 'staff_certificates', 'audit_logs', 'messages', 'webhook_push_logs') as $t) {
             $pdo->exec('DELETE FROM ' . $t);
         }
         $st = $pdo->prepare('DELETE FROM accounts WHERE id <> ?');

@@ -354,7 +354,7 @@ function task_ensure_instances($from = null, $to = null, $storeCode = '')
         if ($pid !== '' && isset($statusOf[$pid]) && $statusOf[$pid] !== 'enabled') continue;
         if ($storeCode !== '' && !task_store_match($tpl, $storeCode)) continue;
         $assignee = isset($tpl['assignee_id']) ? (string)$tpl['assignee_id'] : '';
-        $mode = isset($tpl['completion_mode']) && $tpl['completion_mode'] === 'confirm' ? 'confirm' : 'upload';
+        $mode = task_completion_mode(isset($tpl['completion_mode']) ? $tpl['completion_mode'] : 'upload');
         $scope = isset($tpl['completion_scope']) && $tpl['completion_scope'] === 'all' ? 'all' : 'any';
         $pubTime = task_normalize_time(isset($tpl['publish_time']) ? $tpl['publish_time'] : '', '00:00:00');
         $dlTime = task_normalize_time(isset($tpl['deadline_time']) ? $tpl['deadline_time'] : '', '23:59:59');
@@ -386,8 +386,24 @@ function task_ensure_instances($from = null, $to = null, $storeCode = '')
     return $created;
 }
 
+/* 完成方式归一：upload / confirm（历史 link 数据按点击完成处理） */
+function task_completion_mode($v)
+{
+    $v = is_string($v) ? strtolower(trim($v)) : '';
+    if ($v === 'link') return 'confirm';
+    return in_array($v, array('upload', 'confirm'), true) ? $v : 'upload';
+}
+
+/* 完成方式文案 */
+function task_completion_label($mode)
+{
+    if ($mode === 'confirm') return '点击完成';
+    return '上传附件完成';
+}
+
 function task_template_out($r)
 {
+    $completionMode = task_completion_mode(isset($r['completion_mode']) ? $r['completion_mode'] : 'upload');
     return array(
         'id' => $r['id'],
         'title' => $r['title'],
@@ -395,8 +411,9 @@ function task_template_out($r)
         'parentId' => isset($r['parent_id']) && $r['parent_id'] !== null ? (string)$r['parent_id'] : '',
         'assigneeId' => isset($r['assignee_id']) ? (string)$r['assignee_id'] : '',
         'assigneeOverride' => !empty($r['assignee_override']),
-        'completionMode' => isset($r['completion_mode']) && $r['completion_mode'] === 'confirm' ? 'confirm' : 'upload',
-        'completionLabel' => isset($r['completion_mode']) && $r['completion_mode'] === 'confirm' ? '仅需确认' : '附件上传',
+        'completionMode' => $completionMode,
+        'completionLabel' => task_completion_label($completionMode),
+        'linkUrl' => isset($r['link_url']) ? (string)$r['link_url'] : '',
         'completionScope' => isset($r['completion_scope']) && $r['completion_scope'] === 'all' ? 'all' : 'any',
         'completionScopeLabel' => isset($r['completion_scope']) && $r['completion_scope'] === 'all' ? '全员提交' : '任意一人提交',
         'publishTime' => task_hm(isset($r['publish_time']) ? $r['publish_time'] : '00:00:00'),
@@ -443,6 +460,7 @@ function task_instance_out($r)
     $publishAt = isset($r['publish_at']) ? (string)$r['publish_at'] : '';
     $deadlineAt = isset($r['deadline_at']) ? (string)$r['deadline_at'] : '';
     $publishedAt = isset($r['published_at']) ? (string)$r['published_at'] : '';
+    $completionMode = task_completion_mode(isset($r['completion_mode']) ? $r['completion_mode'] : 'upload');
     return array(
         'id' => (int)$r['id'],
         'templateId' => $r['template_id'],
@@ -467,8 +485,9 @@ function task_instance_out($r)
         'assigneeDisplayName' => display_name(isset($r['assignee_name']) ? $r['assignee_name'] : '', isset($r['assignee_nickname']) ? $r['assignee_nickname'] : ''),
         'assigneeSource' => $assigneeSource,
         'assigneeSourceLabel' => $assigneeSource === 'inherit' ? '继承组指派' : ($assigneeSource === 'self' ? '单独指派' : '公共任务'),
-        'completionMode' => isset($r['completion_mode']) && $r['completion_mode'] === 'confirm' ? 'confirm' : 'upload',
-        'completionLabel' => isset($r['completion_mode']) && $r['completion_mode'] === 'confirm' ? '仅需确认' : '附件上传',
+        'completionMode' => $completionMode,
+        'completionLabel' => task_completion_label($completionMode),
+        'linkUrl' => isset($r['link_url']) ? (string)$r['link_url'] : '',
         'completionScope' => isset($r['completion_scope']) && $r['completion_scope'] === 'all' ? 'all' : 'any',
         'completionScopeLabel' => isset($r['completion_scope']) && $r['completion_scope'] === 'all' ? '全员提交' : '任意一人提交',
         'status' => $r['status'],
@@ -488,7 +507,7 @@ function task_instance_out($r)
 
 function task_instance_by_id($id)
 {
-    $st = db()->prepare('SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id LEFT JOIN task_templates pt ON pt.id = t.parent_id LEFT JOIN staff sa ON sa.id = i.assignee_id WHERE i.id = ?');
+    $st = db()->prepare('SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id LEFT JOIN task_templates pt ON pt.id = t.parent_id LEFT JOIN staff sa ON sa.id = i.assignee_id WHERE i.id = ?');
     $st->execute(array($id));
     $row = $st->fetch();
     return $row ? $row : null;
@@ -603,7 +622,7 @@ function api_task_employee_list($in)
     $position = normalize_position($staff['position']);
     $canManage = in_array($position, array('店长', '店助'), true);
     $assigneeSql = $canManage ? '' : " AND (i.assignee_id = '' OR i.assignee_id = ?)";
-    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.sample_images_json, pt.title AS group_title, pt.content AS group_content, pt.sample_images_json AS group_sample_images, pt.assignee_id AS group_assignee_id, psa.name AS group_assignee_name, psa.nickname AS group_assignee_nickname, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title, pt.content AS group_content, pt.sample_images_json AS group_sample_images, pt.assignee_id AS group_assignee_id, psa.name AS group_assignee_name, psa.nickname AS group_assignee_nickname, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         LEFT JOIN staff psa ON psa.id = pt.assignee_id
@@ -684,12 +703,23 @@ function api_task_employee_list($in)
                     'pending' => 0,
                     'overdue' => 0,
                     'done' => false,
+                    'publishAt' => '',
+                    'publishedAt' => '',
+                    'isPublished' => false,
                     'progressText' => '',
                     'children' => array()
                 );
             }
             $grouped[$key]['total']++;
             if (isset($grouped[$key][$item['status']])) $grouped[$key][$item['status']]++;
+            $pub = isset($item['publishAt']) ? (string)$item['publishAt'] : '';
+            if ($pub !== '' && ($grouped[$key]['publishAt'] === '' || $pub < $grouped[$key]['publishAt'])) {
+                $grouped[$key]['publishAt'] = $pub;
+            }
+            $pubAt = isset($item['publishedAt']) ? (string)$item['publishedAt'] : '';
+            if ($pubAt !== '' && $pubAt > $grouped[$key]['publishedAt']) {
+                $grouped[$key]['publishedAt'] = $pubAt;
+            }
             if (!$hidden) $grouped[$key]['children'][] = $item;
         }
 
@@ -727,6 +757,7 @@ function api_task_employee_list($in)
         $done = $g['total'] > 0 && $g['approved'] === $g['total'];
         if ($done && $g['periodDate'] !== $latestDone[$pid]) continue;
         $g['done'] = $done;
+        $g['isPublished'] = ($g['publishedAt'] !== '');
         /* 进度含待审核（已提交即算推进），完成判定仍要求全部子实例 approved */
         $g['progressText'] = ((int)$g['approved'] + (int)$g['submitted']) . '/' . $g['total'];
         $groups[] = $g;
@@ -736,6 +767,17 @@ function api_task_employee_list($in)
         return strcmp((string)$a['title'], (string)$b['title']);
     });
 
+    /* 待审核：管理岗看全店，员工看自己已提交待审核的任务 */
+    if ($canManage) {
+        $reviewPending = task_pending_count();
+    } else {
+        $st = db()->prepare("SELECT COUNT(DISTINCT i.id) FROM task_instances i
+            LEFT JOIN task_submissions s ON s.instance_id = i.id AND s.staff_id = ?
+            WHERE i.status = 'submitted' AND (i.submitter_id = ? OR s.status = 'submitted')");
+        $st->execute(array($staff['id'], $staff['id']));
+        $reviewPending = (int)$st->fetchColumn();
+    }
+
     return array(
         'list' => $list,
         'groups' => $groups,
@@ -743,6 +785,7 @@ function api_task_employee_list($in)
         'today' => $today,
         'todayPending' => $todayPending,
         'overdueCount' => $overdue,
+        'reviewPending' => $reviewPending,
         'statusLabels' => $labels,
         'cycles' => task_cycles(),
         'weekdays' => task_weekdays(),
@@ -824,7 +867,7 @@ function api_task_employee_submit($in)
     if ($assignee !== '' && $assignee !== (string)$staff['id']) {
         throw new ApiException('该任务已指派给其他同事，无法提交', 'FORBIDDEN', 403);
     }
-    $mode = isset($row['completion_mode']) && $row['completion_mode'] === 'confirm' ? 'confirm' : 'upload';
+    $mode = task_completion_mode(isset($row['completion_mode']) ? $row['completion_mode'] : 'upload');
     $scope = isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any';
 
     /* 全员提交：每人各自提交，全部到齐后实例才完成 */
@@ -888,20 +931,21 @@ function api_task_employee_submit($in)
         notify_super_task_submitted($fresh, $staff, array(
             'merged' => true,
             'executorCount' => count($executors),
-            'imageCount' => $mode === 'confirm' ? 0 : count($merged)
+            'imageCount' => $mode === 'upload' ? count($merged) : 0,
+            'mode' => $mode
         ));
         return task_instance_out($fresh);
     }
 
-    /* 仅需确认：点击完成即视为通过，无需附件 */
+    /* 点击完成：视为通过，无需附件 */
     if ($mode === 'confirm') {
         $st = db()->prepare("UPDATE task_instances SET status = 'approved', submitter_id = ?, submitter_name = ?, submitted_at = ?, images_json = '[]', reviewed_by = '系统确认', reviewer_id = NULL, reviewed_at = ?, reject_reason = '', updated_at = ? WHERE id = ? AND status IN ('pending','rejected','overdue')");
         $st->execute(array($staff['id'], $staff['name'], now_dt(), now_dt(), now_dt(), $id));
         if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
         if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
-        audit_log('确认完成任务', $row['title'], $row['period_date'] . ' · 仅需确认');
+        audit_log('确认完成任务', $row['title'], $row['period_date'] . ' · 点击完成');
         $row = task_instance_by_id($id);
-        notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => 0));
+        notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => 0, 'mode' => $mode));
         return task_instance_out($row);
     }
 
@@ -915,15 +959,15 @@ function api_task_employee_submit($in)
     if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
     audit_log('提交任务返图', $row['title'], $row['period_date'] . ' · ' . count($images) . ' 张');
     $row = task_instance_by_id($id);
-    notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => count($images)));
+    notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => count($images), 'mode' => $mode));
     return task_instance_out($row);
 }
 
 /**
  * 员工端指派 / 改派（店长 / 店助）。
- * - 传 groupId：改派分组默认指派人，只同步未单独指定（assignee_override=0）的子任务；
- * - 传 id：指派 / 改派公共任务、顶层个人任务或单个子任务；子任务改派即标记为单独指定；
- * - 仅更新 pending / rejected 实例，已提交待审核与已完成期次不受影响；
+ * - 传 groupId + periodDate：只改派该期次下未单独指定（assignee_override=0）的子任务实例；
+ * - 传 id：只改派当前这一期任务实例，不修改任务模板；
+ * - 后续周期保持原指派，已提交待审核与已完成期次不受影响；
  * - 写操作日志，并给新指派人发站内消息。
  */
 function api_task_reassign($in)
@@ -941,7 +985,7 @@ function api_task_reassign($in)
     $info = store_info();
     $groupId = in_str($in, 'groupId', 24);
 
-    /* 分组整组改派：更新母任务默认指派人 + 未单独指定的子任务 */
+    /* 分组整组改派：仅改派该期次下未单独指定的子任务，后续周期保持原指派 */
     if ($groupId !== '') {
         $group = task_template_row($groupId);
         if (!$group) throw new ApiException('分组任务不存在', 'NOT_FOUND', 404);
@@ -950,31 +994,35 @@ function api_task_reassign($in)
         if (!task_store_match($group, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
         $children = task_children($groupId);
         if (!$children) throw new ApiException('该任务不是分组任务');
+        $period = in_str($in, 'periodDate', 10);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $period)) throw new ApiException('请指定要改派的期次');
         $target = task_validate_assignee($assigneeId, $group['store_codes'], $info['code']);
         $newName = display_name($target['name'], isset($target['nickname']) ? $target['nickname'] : '');
         $current = isset($group['assignee_id']) ? (string)$group['assignee_id'] : '';
-        if ($assigneeId === $current) throw new ApiException('该组默认指派人已是' . $newName . '，无需改派');
 
-        $st = db()->prepare('UPDATE task_templates SET assignee_id = ?, updated_at = ? WHERE id = ?');
-        $st->execute(array($assigneeId, now_dt(), $groupId));
         $synced = 0;
         foreach ($children as $child) {
             if (!empty($child['assignee_override'])) continue;
-            $up = db()->prepare('UPDATE task_templates SET assignee_id = ?, updated_at = ? WHERE id = ?');
-            $up->execute(array($assigneeId, now_dt(), $child['id']));
-            task_sync_pending_instances($child['id'], $assigneeId);
-            task_clear_pending_submissions($child['id']);
-            $synced++;
+            $q = db()->prepare("SELECT id FROM task_instances WHERE template_id = ? AND period_date = ? AND status IN ('pending','rejected','overdue')");
+            $q->execute(array($child['id'], $period));
+            foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $iid) {
+                $up = db()->prepare('UPDATE task_instances SET assignee_id = ?, updated_at = ? WHERE id = ?');
+                $up->execute(array($assigneeId, now_dt(), $iid));
+                $del = db()->prepare("DELETE FROM task_submissions WHERE instance_id = ? AND status IN ('pending','rejected','overdue')");
+                $del->execute(array($iid));
+                $synced++;
+            }
         }
+        if ($synced === 0) throw new ApiException('该期次没有可改派的任务');
 
         $oldStaff = $current !== '' ? staff_by_id($current) : null;
         $oldName = $oldStaff ? display_name($oldStaff['name'], isset($oldStaff['nickname']) ? $oldStaff['nickname'] : '') : '公共分组';
-        audit_log('改派分组任务', $group['title'], $oldName . ' → ' . $newName . '；同步 ' . $synced . ' 个未单独指定子任务');
+        audit_log('改派分组任务（仅本期）', $group['title'], $period . '：' . $oldName . ' → ' . $newName . '；同步 ' . $synced . ' 个子任务');
         push_message(
             $assigneeId,
             'task',
             '收到改派的分组任务',
-            $group['title'] . '（整组默认指派人），' . ($oldStaff ? '已由 ' . $oldName . ' 改派给你' : '已由管理岗指派给你') . '；组内未单独指定的子任务由你完成。',
+            $group['title'] . '（仅本期 ' . $period . '），' . ($oldStaff ? '已由 ' . $oldName . ' 改派给你' : '已由管理岗指派给你') . '；组内未单独指定的子任务由你完成。',
             'tasks.html',
             $groupId
         );
@@ -998,27 +1046,25 @@ function api_task_reassign($in)
     if ($assigneeId === $current) throw new ApiException('该任务已指派给' . $newName . '，无需改派');
     $oldName = $current === '' ? '公共任务' : display_name(isset($row['assignee_name']) ? $row['assignee_name'] : '', isset($row['assignee_nickname']) ? $row['assignee_nickname'] : '');
 
-    $isChild = (string)$row['parent_id'] !== '';
-    if ($isChild) {
-        $st = db()->prepare('UPDATE task_templates SET assignee_id = ?, assignee_override = 1, updated_at = ? WHERE id = ?');
-        $st->execute(array($assigneeId, now_dt(), $row['template_id']));
-        $action = '单独指定子任务';
+    /* 仅改派当前这一期：不修改任务模板，后续周期保持原指派 */
+    $st = db()->prepare('UPDATE task_instances SET assignee_id = ?, updated_at = ? WHERE id = ?');
+    $st->execute(array($assigneeId, now_dt(), $id));
+    $st = db()->prepare("DELETE FROM task_submissions WHERE instance_id = ? AND status IN ('pending','rejected','overdue')");
+    $st->execute(array($id));
+    if ((string)$row['parent_id'] !== '') {
+        $action = '改派子任务（仅本期）';
         $msgTitle = '收到改派的子任务';
     } else {
-        $st = db()->prepare('UPDATE task_templates SET assignee_id = ?, updated_at = ? WHERE id = ?');
-        $st->execute(array($assigneeId, now_dt(), $row['template_id']));
-        $action = $current === '' ? '指派任务' : '改派个人任务';
-        $msgTitle = $current === '' ? '收到新的个人任务' : '收到改派的个人任务';
+        $action = $current === '' ? '指派任务（仅本期）' : '改派任务（仅本期）';
+        $msgTitle = $current === '' ? '收到新的任务' : '收到改派的任务';
     }
-    task_sync_pending_instances($row['template_id'], $assigneeId);
-    task_clear_pending_submissions($row['template_id']);
 
     audit_log($action, $row['title'], $row['period_date'] . '：' . $oldName . ' → ' . $newName);
     push_message(
         $assigneeId,
         'task',
         $msgTitle,
-        $row['title'] . '（' . task_cycle_label(array('cycle' => $row['cycle'], 'weekdays' => $row['weekdays'], 'month_day' => $row['month_day'])) . '），' . ($current === '' ? '已指派给你' : '已由 ' . $oldName . ' 改派给你') . '，请在任务页完成。',
+        $row['title'] . '（' . task_cycle_label(array('cycle' => $row['cycle'], 'weekdays' => $row['weekdays'], 'month_day' => $row['month_day'])) . '，仅本期 ' . $row['period_date'] . '），' . ($current === '' ? '已指派给你' : '已由 ' . $oldName . ' 改派给你') . '，请在任务页完成。',
         'tasks.html',
         $row['template_id']
     );
@@ -1224,6 +1270,11 @@ function api_task_admin_template_save($in)
 
     $completionMode = in_str($in, 'completionMode', 12, 'upload');
     if (!in_array($completionMode, array('upload', 'confirm'), true)) throw new ApiException('任务完成方式不正确');
+    /* 关联链接：可选，填写时必须是 http(s) 地址 */
+    $linkUrl = in_str($in, 'linkUrl', 500, '');
+    if ($linkUrl !== '' && !preg_match('#^https?://#i', $linkUrl)) {
+        throw new ApiException('关联链接必须以 http:// 或 https:// 开头');
+    }
     /* 提交方式：任意一人提交（默认）/ 全员提交；子任务强制继承母任务，避免同组两种口径 */
     $completionScope = in_str($in, 'completionScope', 12, 'any');
     if (!in_array($completionScope, array('any', 'all'), true)) throw new ApiException('任务提交方式不正确');
@@ -1293,7 +1344,7 @@ function api_task_admin_template_save($in)
     $oldAssignee = $old && isset($old['assignee_id']) ? (string)$old['assignee_id'] : '';
     $assignChanged = $assigneeId !== $oldAssignee;
     $oldScope = $old && isset($old['completion_scope']) && $old['completion_scope'] === 'all' ? 'all' : 'any';
-    $oldMode = $old && isset($old['completion_mode']) && $old['completion_mode'] === 'confirm' ? 'confirm' : 'upload';
+    $oldMode = task_completion_mode($old && isset($old['completion_mode']) ? $old['completion_mode'] : 'upload');
     $scopeChanged = $old && $oldScope !== $completionScope;
     $modeChanged = $old && $oldMode !== $completionMode;
     $oldOverride = $old && !empty($old['assignee_override']);
@@ -1317,8 +1368,8 @@ function api_task_admin_template_save($in)
     $kids = array();
 
     if ($old) {
-        $st = db()->prepare('UPDATE task_templates SET title = ?, content = ?, parent_id = ?, assignee_id = ?, assignee_override = ?, completion_mode = ?, completion_scope = ?, publish_time = ?, deadline_time = ?, cycle = ?, kind_id = ?, weekdays = ?, month_day = ?, start_date = ?, end_date = ?, store_codes = ?, sample_images_json = ?, status = ?, updated_at = ? WHERE id = ?');
-        $st->execute(array($title, $content, $parentCol, $assigneeId, $assigneeOverride, $completionMode, $completionScope, $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay, $startDate, $endDate !== '' ? $endDate : null, $storeCodes, $sampleImagesJson, $status, now_dt(), $old['id']));
+        $st = db()->prepare('UPDATE task_templates SET title = ?, content = ?, parent_id = ?, assignee_id = ?, assignee_override = ?, completion_mode = ?, completion_scope = ?, publish_time = ?, deadline_time = ?, cycle = ?, kind_id = ?, weekdays = ?, month_day = ?, start_date = ?, end_date = ?, store_codes = ?, sample_images_json = ?, link_url = ?, status = ?, updated_at = ? WHERE id = ?');
+        $st->execute(array($title, $content, $parentCol, $assigneeId, $assigneeOverride, $completionMode, $completionScope, $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay, $startDate, $endDate !== '' ? $endDate : null, $storeCodes, $sampleImagesJson, $linkUrl, $status, now_dt(), $old['id']));
         /* 母任务的循环规则 / 生效范围 / 状态变更时同步到子任务，保证同组周期一致 */
         if (!$parent) {
             $kids = task_children($old['id']);
@@ -1357,8 +1408,8 @@ function api_task_admin_template_save($in)
         $tid = $old['id'];
     } else {
         $tid = next_task_template_id();
-        $st = db()->prepare('INSERT INTO task_templates (id, title, content, parent_id, assignee_id, assignee_override, completion_mode, completion_scope, publish_time, deadline_time, cycle, kind_id, weekdays, month_day, start_date, end_date, store_codes, sample_images_json, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)');
-        $st->execute(array($tid, $title, $content, $parentCol, $assigneeId, $assigneeOverride, $completionMode, $completionScope, $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay, $startDate, $endDate !== '' ? $endDate : null, $storeCodes, $sampleImagesJson, $status, $acc['name'], now_dt()));
+        $st = db()->prepare('INSERT INTO task_templates (id, title, content, parent_id, assignee_id, assignee_override, completion_mode, completion_scope, publish_time, deadline_time, cycle, kind_id, weekdays, month_day, start_date, end_date, store_codes, sample_images_json, link_url, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)');
+        $st->execute(array($tid, $title, $content, $parentCol, $assigneeId, $assigneeOverride, $completionMode, $completionScope, $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay, $startDate, $endDate !== '' ? $endDate : null, $storeCodes, $sampleImagesJson, $linkUrl, $status, $acc['name'], now_dt()));
         audit_log($parent ? '新建子任务' : ($assigneeId !== '' ? '指派个人任务' : '新建任务模板'), $title, $cycleLabel . ($assigneeId !== '' ? '；指派给 ' . $newName : ''));
     }
 
@@ -1435,7 +1486,7 @@ function api_task_admin_instances($in)
     $today = today_d();
     task_ensure_instances(date('Y-m-d', strtotime($today . ' -30 day')), date('Y-m-d', strtotime($today . ' +7 day')));
 
-    $sql = "SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+    $sql = "SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         LEFT JOIN staff sa ON sa.id = i.assignee_id
@@ -1496,7 +1547,7 @@ function api_task_admin_approvals($in)
     $totalPages = max(1, (int)ceil($total / $size));
     if ($page > $totalPages) $page = $totalPages;
 
-    $sql = 'SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname'
+    $sql = 'SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname'
         . $from . ' ORDER BY i.submitted_at DESC, i.id DESC LIMIT ' . $size . ' OFFSET ' . (($page - 1) * $size);
     $list = array();
     foreach (db()->query($sql) as $r) $list[] = task_instance_out($r);
@@ -1574,7 +1625,7 @@ function api_task_admin_detail($in)
     $today = today_d();
     task_ensure_instances(date('Y-m-d', strtotime($today . ' -30 day')), date('Y-m-d', strtotime($today . ' +7 day')));
 
-    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, pt.title AS group_title
+    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, pt.title AS group_title
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         WHERE i.template_id = ? AND i.period_date <= ? ORDER BY i.period_date DESC LIMIT 12");
@@ -1616,7 +1667,7 @@ function api_task_completed($in)
     $position = normalize_position($staff['position']);
     $canManage = in_array($position, array('店长', '店助'), true);
     $assigneeSql = $canManage ? '' : " AND (i.assignee_id = '' OR i.assignee_id = ?)";
-    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.sample_images_json, pt.title AS group_title, pt.sample_images_json AS group_sample_images, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title, pt.sample_images_json AS group_sample_images, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         LEFT JOIN staff sa ON sa.id = i.assignee_id
@@ -1675,7 +1726,7 @@ function api_task_overdue($in)
     $kind = in_str($in, 'kind', 24);
     if ($kind !== '' && !array_key_exists($kind, task_kind_map())) $kind = '';
 
-    $sql = "SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.sample_images_json, pt.title AS group_title, pt.sample_images_json AS group_sample_images, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+    $sql = "SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title, pt.sample_images_json AS group_sample_images, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         LEFT JOIN staff sa ON sa.id = i.assignee_id
@@ -1876,15 +1927,19 @@ function api_task_quick_create($in)
     }
     $completionMode = in_str($in, 'completionMode', 12, 'upload');
     if (!in_array($completionMode, array('upload', 'confirm'), true)) throw new ApiException('任务完成方式不正确');
+    $linkUrl = in_str($in, 'linkUrl', 500, '');
+    if ($linkUrl !== '' && !preg_match('#^https?://#i', $linkUrl)) {
+        throw new ApiException('关联链接必须以 http:// 或 https:// 开头');
+    }
     $sampleImages = task_clean_sample_images(isset($in['sampleImages']) ? $in['sampleImages'] : array());
     $sampleImagesJson = $sampleImages ? json_encode($sampleImages, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
 
     $tid = next_task_template_id();
-    $st = db()->prepare('INSERT INTO task_templates (id, title, content, parent_id, assignee_id, assignee_override, completion_mode, completion_scope, publish_time, deadline_time, cycle, kind_id, weekdays, month_day, start_date, end_date, store_codes, sample_images_json, status, created_by, created_at, updated_at) VALUES (?,?,?,NULL,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)');
+    $st = db()->prepare('INSERT INTO task_templates (id, title, content, parent_id, assignee_id, assignee_override, completion_mode, completion_scope, publish_time, deadline_time, cycle, kind_id, weekdays, month_day, start_date, end_date, store_codes, sample_images_json, link_url, status, created_by, created_at, updated_at) VALUES (?,?,?,NULL,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)');
     $st->execute(array(
         $tid, $title, $content, $assigneeId, $completionMode, 'any',
         $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay,
-        $startDate, $endDate !== '' ? $endDate : null, '', $sampleImagesJson,
+        $startDate, $endDate !== '' ? $endDate : null, '', $sampleImagesJson, $linkUrl,
         'enabled', $acc['name'], now_dt()
     ));
     audit_log('超管快捷添加任务', $title, task_cycle_label(array('cycle' => $cycle, 'weekdays' => $weekdayRaw, 'month_day' => $monthDay)) . ' · ' . task_kind_name($kindId));

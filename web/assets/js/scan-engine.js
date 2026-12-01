@@ -196,10 +196,46 @@
     return out;
   }
 
+  /* 二维码原始字节解码：优先 UTF-8（原工具标签），失败或得到非中文乱码时按 GB18030 还原（飞鹅标签） */
+  function decodeQrBytes(bytes) {
+    if (!bytes || !bytes.length) return '';
+    var buf = new Uint8Array(bytes);
+    var utf8 = '';
+    try { utf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) {
+      try {
+        var u2 = new TextDecoder('utf-8').decode(buf);
+        if (u2.indexOf('\uFFFD') < 0) utf8 = u2;
+      } catch (e3) {}
+    }
+    if (utf8 && /[\u4e00-\u9fa5]/.test(utf8)) return utf8;
+    try {
+      var gb = new TextDecoder('gb18030').decode(buf);
+      if (gb && /[\u4e00-\u9fa5]/.test(gb)) return gb;
+      if (!utf8) return gb;
+    } catch (e2) {}
+    return utf8 || '';
+  }
+
+  /* 部分扫码器会把 GBK 字节按 Latin-1 返回成乱码字符串，按字节还原后再用 GB18030 解码 */
+  function normalizeNativeText(text) {
+    var t = String(text || '');
+    if (!t || /[\u4e00-\u9fa5]/.test(t)) return t;
+    if (/[^\u0000-\u00FF]/.test(t)) return t;
+    var bytes = new Uint8Array(t.length);
+    for (var i = 0; i < t.length; i++) bytes[i] = t.charCodeAt(i) & 0xFF;
+    try {
+      var gb = new TextDecoder('gb18030').decode(bytes);
+      if (gb && /[\u4e00-\u9fa5]/.test(gb)) return gb;
+    } catch (e) {}
+    return t;
+  }
+
   function jsQr(data, w, h) {
     if (typeof global.jsQR !== 'function' || !data) return '';
     var r = global.jsQR(data, w, h, { inversionAttempts: 'attemptBoth' });
-    return r && r.data ? r.data : '';
+    if (!r) return '';
+    var text = r.binaryData && r.binaryData.length ? decodeQrBytes(r.binaryData) : '';
+    return text || r.data || '';
   }
 
   /* 阈值参数组：block 用占裁剪宽度的比例（窗口需覆盖 5~7 个模块，固定像素在放大后会被单模块“带跑偏”）；
@@ -252,7 +288,13 @@
   function nativeDecode(source) {
     return getDetector().then(function (d) { return d.detect(source); }).then(function (codes) {
       if (!codes || !codes.length) throw new Error('empty');
-      return { text: codes[0].rawValue, format: codes[0].format || '' };
+      var code = codes[0];
+      var text = normalizeNativeText(code.rawValue);
+      /* 飞鹅 GBK 二维码在部分机型上会被拆成尾部数字，交给 jsQR 用原始字节重新解码 */
+      if (/qr/i.test(code.format || '') && typeof global.jsQR === 'function') {
+        if (!text || text.indexOf('\uFFFD') >= 0 || /^:?\d{6,}$/.test(text.trim())) throw new Error('native-partial');
+      }
+      return { text: text, format: code.format || '' };
     });
   }
 

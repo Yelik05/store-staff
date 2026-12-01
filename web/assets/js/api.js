@@ -10,12 +10,37 @@
     return e;
   }
 
-  /* 服务端 500 / 非 JSON 时给出可执行的排查提示，避免只显示“未知错误” */
-  function dbHint(status, code) {
-    if (code === 'SERVER_ERROR' || status >= 500) {
-      return '；可能是数据库缺少后续新增的表（feedbacks、feedback_replies、birthday_greetings、task_kinds、expiry_* 等）或 PHP 报错，请先执行 schema.sql 中缺失的建表语句，再查看 PHP 错误日志';
+  /* 服务端 500 / 非 JSON 时按“实际失败的接口”给出对应迁移脚本，避免笼统指向旧表清单 */
+  var ACTION_TABLE_HINTS = {
+    'review.list': { table: 'platform_reviews', file: 'migrations/20261203_platform_reviews.sql' },
+    'review.add': { table: 'platform_reviews', file: 'migrations/20261203_platform_reviews.sql' },
+    'review.reply': { table: 'platform_reviews', file: 'migrations/20261203_platform_reviews.sql' },
+    'review.remove': { table: 'platform_reviews', file: 'migrations/20261203_platform_reviews.sql' },
+    'newProduct.list': { table: 'new_products', file: 'migrations/20261204_new_products.sql' },
+    'newProduct.save': { table: 'new_products', file: 'migrations/20261204_new_products.sql' },
+    'newProduct.remove': { table: 'new_products', file: 'migrations/20261204_new_products.sql' },
+    'raise.list': { table: 'raise_requests', file: 'migrations/20261207_staff_certificates.sql' },
+    'raise.submit': { table: 'raise_requests', file: 'migrations/20261207_staff_certificates.sql' },
+    'raise.review': { table: 'raise_requests', file: 'migrations/20261207_staff_certificates.sql' },
+    'certificate.list': { table: 'staff_certificates', file: 'migrations/20261207_staff_certificates.sql' },
+    'certificate.save': { table: 'staff_certificates', file: 'migrations/20261207_staff_certificates.sql' },
+    'certificate.delete': { table: 'staff_certificates', file: 'migrations/20261207_staff_certificates.sql' },
+    'certificate.summary': { table: 'staff_certificates', file: 'migrations/20261207_staff_certificates.sql' },
+    'scrap.list': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
+    'scrap.save': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
+    'scrap.remove': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
+    'foodSafety.list': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' },
+    'foodSafety.save': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' },
+    'foodSafety.remove': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' }
+  };
+
+  function dbHint(action, status, code) {
+    if (code !== 'SERVER_ERROR' && !(status >= 500)) return '';
+    var hit = ACTION_TABLE_HINTS[action];
+    if (hit) {
+      return '；接口 ' + action + ' 失败，可能缺少 ' + hit.table + ' 表，请执行 ' + hit.file;
     }
-    return '';
+    return '；接口 ' + action + ' 失败（HTTP ' + status + '），请查看 PHP 错误日志';
   }
 
   /* 导入行字段归一：兼容旧版解析器输出的 workDate / emp_no / staffName 等字段名，
@@ -55,11 +80,13 @@
         var json = null;
         try { json = JSON.parse(text); } catch (e) { json = null; }
         if (!json) {
-          throw err('服务器返回异常（HTTP ' + res.status + '），请检查 PHP 错误日志' + dbHint(res.status, 'BAD_RESPONSE'), { code: 'BAD_RESPONSE', status: res.status });
+          throw err('服务器返回异常（HTTP ' + res.status + '）' + dbHint(action, res.status, 'BAD_RESPONSE') + '，请检查 PHP 错误日志', { code: 'BAD_RESPONSE', status: res.status });
         }
         if (!json.ok) {
           var code = json.code || 'API_ERROR';
-          throw err((json.error || '请求失败') + dbHint(res.status, code), {
+          /* 服务端已给出可读的业务/数据库错误时直接展示，不再追加推测性的迁移提示 */
+          var hint = (code === 'SERVER_ERROR') ? dbHint(action, res.status, code) : '';
+          throw err((json.error || '请求失败') + hint + (json.detail ? '；详情：' + json.detail : ''), {
             code: code,
             status: res.status,
             missing: json.missing,
@@ -163,7 +190,7 @@
     updateStaff: function (staffId, patch) { return call('staff.update', { staffId: staffId, patch: patch }); },
 
     /* ---------- 附件（服务器 uploads 目录） ---------- */
-    uploadFile: function (file, type) {
+    uploadFile: function (file, type, category) {
       return new Promise(function (resolve, reject) {
         if (!file) return reject(err('请选择文件'));
         var ext = String(file.name || '').split('.').pop().toLowerCase();
@@ -177,6 +204,9 @@
         } else if (type === 'healthCert') {
           if (!isPdf) return reject(err('健康证需为 PDF 文件且不超过 10MB'));
           if (file.size > 10 * 1024 * 1024) return reject(err('健康证需为 PDF 文件且不超过 10MB'));
+        } else if (type === 'inventory') {
+          if (ext !== 'xlsx' && ext !== 'csv') return reject(err('盘点表仅支持 .xlsx 或 .csv 文件'));
+          if (file.size > 10 * 1024 * 1024) return reject(err('盘点表不能超过 10MB'));
         } else {
           if (!isImg) return reject(err('图片格式不符合要求，请上传 JPG、PNG、WEBP 或 GIF'));
           var limit = type === 'photo' ? 10 * 1024 * 1024 : 20 * 1024 * 1024;
@@ -185,6 +215,7 @@
         var fd = new FormData();
         fd.append('file', file);
         fd.append('type', type || 'idFront');
+        if (category) fd.append('category', category);
         call('file.upload', fd).then(resolve).catch(reject);
       });
     },
@@ -256,6 +287,57 @@
     expiryDueList: function (params) { return call('expiry.dueList', params || {}); },
     expiryDayList: function (params) { return call('expiry.dayList', params || {}); },
     expiryProcess: function (params) { return call('expiry.process', params || {}); },
+    expiryPrinterStatus: function () { return call('expiry.printerStatus', {}); },
+    expiryPrintLabel: function (params) { return call('expiry.printLabel', params || {}); },
+    expiryPrintConfig: function () { return call('expiry.printConfig', {}); },
+    expiryPrintRecords: function () { return call('expiry.printRecords', {}); },
+    expiryPrintMaterial: function (params) { return call('expiry.printMaterial', params || {}); },
+    expiryPrintReprint: function (params) { return call('expiry.printReprint', params || {}); },
+    expiryPrintAdminData: function () { return call('expiry.printAdminData', {}); },
+    expiryPrintMaterialSave: function (params) { return call('expiry.printMaterialSave', params || {}); },
+    expiryPrintMaterialDelete: function (params) { return call('expiry.printMaterialDelete', params || {}); },
+    publicExpiryPrintData: function () { return call('public.expiryPrintData', {}); },
+    publicExpiryPrint: function (params) { return call('public.expiryPrint', params || {}); },
+    publicExpiryPrintRecords: function () { return call('public.expiryPrintRecords', {}); },
+    publicExpiryPrintReprint: function (params) { return call('public.expiryPrintReprint', params || {}); },
+
+    /* ---------- 食安档案 ---------- */
+    foodSafetyList: function (params) { return call('foodSafety.list', params || {}); },
+    foodSafetySave: function (params) { return call('foodSafety.save', params || {}); },
+    foodSafetyRemove: function (params) { return call('foodSafety.remove', params || {}); },
+    foodSafetyScrap: function (params) { return call('foodSafety.scrap', params || {}); },
+    inventoryGet: function (params) { return call('inventory.get', params || {}); },
+    inventoryOverview: function (params) { return call('inventory.overview', params || {}); },
+    inventorySave: function (params) { return call('inventory.save', params || {}); },
+    inventoryImport: function (params) { return call('inventory.import', params || {}); },
+    foodSafetyHealthList: function () { return call('foodSafety.healthList', {}); },
+
+    /* 物料报废 */
+    scrapList: function (params) { return call('scrap.list', params || {}); },
+    scrapSave: function (params) { return call('scrap.save', params); },
+    scrapRemove: function (params) { return call('scrap.remove', params); },
+
+    /* 综合星级 */
+    reviewList: function () { return call('review.list', {}); },
+    reviewAdd: function (params) { return call('review.add', params); },
+    reviewReply: function (params) { return call('review.reply', params); },
+    reviewRemove: function (params) { return call('review.remove', params); },
+    reviewSetRating: function (rating) { return call('review.setRating', { rating: rating }); },
+
+    /* 上新学习 */
+    newProductList: function (params) { return call('newProduct.list', params || {}); },
+    newProductSave: function (params) { return call('newProduct.save', params); },
+    newProductRemove: function (id) { return call('newProduct.remove', { id: id }); },
+
+    /* 涨薪申请 */
+    raiseList: function (params) { return call('raise.list', params || {}); },
+    raiseSubmit: function (params) { return call('raise.submit', params); },
+    raiseReview: function (params) { return call('raise.review', params); },
+    certList: function (staffId) { return call('certificate.list', { staffId: staffId }); },
+    certSave: function (params) { return call('certificate.save', params); },
+    certDelete: function (id) { return call('certificate.delete', { id: id }); },
+    certSummary: function () { return call('certificate.summary', {}); },
+
     leaveDayStats: function (date) { return call('leave.dayStats', { date: date }); },
     applyLeave: function (params) { return call('leave.apply', params); },
     cancelLeave: function (params) { return call('leave.cancel', params); },

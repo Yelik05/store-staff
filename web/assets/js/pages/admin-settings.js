@@ -5,50 +5,127 @@
   window.Pages = window.Pages || {};
 
   window.Pages['admin-settings'] = function (ctx) {
-    var state = { tab: 'dimensions', settings: null, accounts: [], logs: [] };
+    var state = { tab: 'site', settings: null, accounts: [], logs: [] };
     var content = U.el('div');
     var head = U.el('div', { class: 'page-head' }, [
       U.el('p', { text: '仅店长（超级管理员）可访问：站点信息、量化维度、管理组账号、规则、操作日志与数据备份。' })
     ]);
     content.appendChild(head);
 
-    var card = U.el('div', { class: 'card' });
-    var tabs = U.el('div', { class: 'tabs', style: { padding: '0 12px', marginBottom: '0' } });
-    var tabDefs = [
-      { key: 'dimensions', label: '量化维度' },
-      { key: 'site', label: '站点信息' },
-      { key: 'accounts', label: '管理组账号' },
-      { key: 'rules', label: '门店与规则' },
-      { key: 'reimburse', label: '报销分类' },
-      { key: 'webhook', label: '飞书推送' },
-      { key: 'logs', label: '操作日志' },
-      { key: 'backup', label: '数据备份' }
+    var SETTING_GROUPS = [
+      {
+        label: '基础信息', icon: 'store',
+        items: [
+          { key: 'site', label: '站点信息', desc: '门店名称、地址与联系方式' },
+          { key: 'rules', label: '门店与规则', desc: '营业时间、排班与提醒规则' }
+        ]
+      },
+      {
+        label: '人员与权限', icon: 'users',
+        items: [
+          { key: 'accounts', label: '管理组账号', desc: '管理员账号与登录权限' },
+          { key: 'dimensions', label: '量化维度', desc: '评分维度、等级与绩效系数' }
+        ]
+      },
+      {
+        label: '业务配置', icon: 'settings',
+        items: [
+          { key: 'reimburse', label: '报销分类', desc: '报销类型、限额与凭证要求' },
+          { key: 'webhook', label: '飞书推送', desc: '机器人 Webhook 与提醒' },
+          { key: 'printer', label: '效期打印', desc: '飞鹅云打印机、纸张与份数' }
+        ]
+      },
+      {
+        label: '数据与安全', icon: 'shield',
+        items: [
+          { key: 'logs', label: '操作日志', desc: '关键操作与变更记录' },
+          { key: 'backup', label: '数据备份', desc: '导出与备份门店数据' }
+        ]
+      }
     ];
-    tabDefs.forEach(function (t) {
-      tabs.appendChild(U.el('button', {
-        class: 'tab' + (state.tab === t.key ? ' active' : ''), type: 'button', text: t.label,
-        dataset: { tab: t.key },
-        onclick: function () {
-          state.tab = t.key;
-          U.$$('.tab', tabs).forEach(function (x) { x.classList.toggle('active', x.dataset.tab === t.key); });
-          renderTab();
-        }
-      }));
-    });
-    card.appendChild(tabs);
+
+    var pickerLabel = U.el('strong', { text: '站点信息' });
+    var picker = U.el('button', { class: 'settings-picker', type: 'button' }, [
+      U.el('span', { class: 'settings-picker-ico', html: UI.icon('settings', 18) }),
+      U.el('span', { class: 'settings-picker-main' }, [
+        U.el('small', { text: '当前设置' }),
+        pickerLabel
+      ]),
+      U.el('span', { class: 'settings-picker-go', html: UI.icon('chevronRight', 16) })
+    ]);
+    var navWrap = U.el('div', { class: 'settings-nav' });
+    var card = U.el('div', { class: 'card' });
     var tabBody = U.el('div');
     card.appendChild(tabBody);
+    content.appendChild(picker);
+    content.appendChild(navWrap);
     content.appendChild(card);
+
+    picker.addEventListener('click', function () {
+      var modal = UI.openModal({
+        title: '选择设置项',
+        body: buildNav(function () { modal.close(); }),
+        footer: [{ text: '关闭' }]
+      });
+    });
 
     Layout.adminShell({ title: '系统设置', active: 'admin-settings' }, content);
 
     api.getSettings().then(function (s) {
       state.settings = s;
+      paintNav();
       renderTab();
     }).catch(function (e) {
       tabBody.innerHTML = '';
       tabBody.appendChild(UI.errorState({ message: e.message, onRetry: function () { location.reload(); } }));
     });
+
+    function findSetting(key) {
+      var hit = null;
+      SETTING_GROUPS.forEach(function (g) {
+        g.items.forEach(function (item) { if (item.key === key) hit = item; });
+      });
+      return hit || SETTING_GROUPS[0].items[0];
+    }
+
+    function buildNav(close) {
+      var box = U.el('div', { class: 'settings-nav' });
+      SETTING_GROUPS.forEach(function (group) {
+        var card = U.el('section', { class: 'settings-group' }, [
+          U.el('div', { class: 'settings-group-head' }, [
+            U.el('span', { class: 'settings-group-icon', html: UI.icon(group.icon, 17) }),
+            U.el('strong', { text: group.label })
+          ])
+        ]);
+        group.items.forEach(function (item) {
+          card.appendChild(U.el('button', {
+            class: 'settings-item' + (state.tab === item.key ? ' active' : ''),
+            type: 'button',
+            onclick: function () {
+              state.tab = item.key;
+              paintNav();
+              renderTab();
+              if (close) close();
+            }
+          }, [
+            U.el('span', { class: 'settings-item-text' }, [
+              U.el('strong', { text: item.label }),
+              U.el('small', { text: item.desc })
+            ]),
+            U.el('span', { class: 'settings-item-go', html: UI.icon('chevronRight', 15) })
+          ]));
+        });
+        box.appendChild(card);
+      });
+      return box;
+    }
+
+    function paintNav() {
+      var current = findSetting(state.tab);
+      pickerLabel.textContent = current.label;
+      navWrap.innerHTML = '';
+      navWrap.appendChild(buildNav());
+    }
 
     function renderTab() {
       tabBody.innerHTML = '';
@@ -59,6 +136,7 @@
       else if (state.tab === 'rules') tabRules();
       else if (state.tab === 'reimburse') tabReimburse();
       else if (state.tab === 'webhook') tabWebhook();
+      else if (state.tab === 'printer') tabPrinter();
       else if (state.tab === 'logs') tabLogs();
       else tabBackup();
     }
@@ -252,12 +330,12 @@
     function openAddAccount() {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
-        '<div class="field" data-field="name"><label class="label">姓名 <i class="req">*</i></label><input class="input" name="name" maxlength="20" placeholder="2—20 个字"><div class="error-text"></div></div>' +
-        '<div class="field" data-field="phone"><label class="label">手机号 <i class="req">*</i></label><input class="input" name="phone" maxlength="11" inputmode="numeric" placeholder="作为登录账号"><div class="error-text"></div></div>' +
-        '<div class="field"><label class="label">岗位</label><select class="select" name="position">' +
+        '<div class="field" data-field="name"><label class="field-label">姓名 <i class="req">*</i></label><input class="input" name="name" maxlength="20" placeholder="2—20 个字"><div class="error-text"></div></div>' +
+        '<div class="field" data-field="phone"><label class="field-label">手机号 <i class="req">*</i></label><input class="input" name="phone" maxlength="11" inputmode="numeric" placeholder="作为登录账号"><div class="error-text"></div></div>' +
+        '<div class="field"><label class="field-label">岗位</label><select class="select" name="position">' +
         V.POSITIONS.map(function (p) { return '<option value="' + p + '"' + (p === '店助' ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
         '</select><div class="hint">管理组可查看全店档案、录入并发布薪资与量化分。</div></div>' +
-        '<div class="field" data-field="password"><label class="label">初始密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"><div class="error-text"></div></div>' +
+        '<div class="field" data-field="password"><label class="field-label">初始密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"><div class="error-text"></div></div>' +
         '<div class="hint">首次登录后建议提醒其修改密码。</div>';
       UI.openModal({
         title: '新增管理组账号',
@@ -292,7 +370,7 @@
     function openReset(title, params) {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
-        '<div class="field"><label class="label">新密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"></div>' +
+        '<div class="field"><label class="field-label">新密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"></div>' +
         '<div class="hint">重置后请通知本人及时登录并修改密码；该操作会写入操作日志。</div>';
       UI.openModal({
         title: '重置密码 · ' + title,
@@ -323,8 +401,8 @@
     function openResetStaff() {
       var form = U.el('form', { class: 'form-stack', onsubmit: function (e) { e.preventDefault(); } });
       form.innerHTML =
-        '<div class="field" data-field="keyword"><label class="label">员工姓名或手机号 <i class="req">*</i></label><input class="input" name="keyword" placeholder="输入后精确匹配一名员工"><div class="error-text"></div></div>' +
-        '<div class="field"><label class="label">新密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"></div>';
+        '<div class="field" data-field="keyword"><label class="field-label">员工姓名或手机号 <i class="req">*</i></label><input class="input" name="keyword" placeholder="输入后精确匹配一名员工"><div class="error-text"></div></div>' +
+        '<div class="field"><label class="field-label">新密码 <i class="req">*</i></label><input class="input" name="password" type="text" placeholder="6—20 位，含字母和数字"></div>';
       UI.openModal({
         title: '重置员工密码',
         size: 'sm',
@@ -373,7 +451,7 @@
         value: state.settings.siteTitle || '', placeholder: def
       });
       body.appendChild(U.el('div', { class: 'field', style: { maxWidth: '420px', marginTop: '10px' } }, [
-        U.el('label', { class: 'label', text: '网站标题' }),
+        U.el('span', { class: 'field-label', text: '网站标题' }),
         input,
         U.el('div', { class: 'hint', text: '留空时使用默认标题「' + def + '」；最长 40 个字符。' })
       ]));
@@ -383,7 +461,7 @@
         placeholder: '高峰转低峰请随手清洁，并检查岗位物料归位与密封'
       });
       body.appendChild(U.el('div', { class: 'field', style: { maxWidth: '420px', marginTop: '12px' } }, [
-        U.el('label', { class: 'label', text: '今日排班提醒文案' }),
+        U.el('span', { class: 'field-label', text: '今日排班提醒文案' }),
         reminderIn,
         U.el('div', { class: 'hint', text: '显示在员工主页「今日排班」卡片底部；留空使用默认文案。最长 200 字。' })
       ]));
@@ -426,7 +504,7 @@
       var grid = U.el('div', { class: 'form-grid two' });
       function numField(label, key, hint, obj) {
         var wrap = U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: label }),
+          U.el('span', { class: 'field-label', text: label }),
           U.el('input', { class: 'input', type: 'number', min: '0', max: '31', value: obj[key] }),
           U.el('div', { class: 'hint', text: hint })
         ]);
@@ -446,7 +524,7 @@
       var egrid = U.el('div', { class: 'form-grid two' });
       [['健康证提前提醒（天）', 'healthCert'], ['身份证提前提醒（天）', 'idCard']].forEach(function (x) {
         var w = U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: x[0] }),
+          U.el('span', { class: 'field-label', text: x[0] }),
           U.el('input', { class: 'input', type: 'number', min: '0', max: '365', value: expiry[x[1]] })
         ]);
         w.querySelector('input').addEventListener('input', function () { expiry[x[1]] = Number(this.value) || 0; });
@@ -468,7 +546,7 @@
       hdEnabled.appendChild(U.el('option', { value: '0', text: '关闭（接口提示公示已关闭）', selected: !hd.enabled }));
       hdEnabled.addEventListener('change', function () { hd.enabled = this.value === '1'; });
       hdGrid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '公示页开关' }), hdEnabled,
+        U.el('span', { class: 'field-label', text: '公示页开关' }), hdEnabled,
         U.el('div', { class: 'hint', text: '地址：health.html，无需登录；关闭后公开接口只返回提示。' })
       ]));
       var hdName = U.el('select', { class: 'select' });
@@ -476,7 +554,7 @@
       hdName.appendChild(U.el('option', { value: '1', text: '完整姓名', selected: !!hd.fullName }));
       hdName.addEventListener('change', function () { hd.fullName = this.value === '1'; });
       hdGrid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '姓名显示' }), hdName,
+        U.el('span', { class: 'field-label', text: '姓名显示' }), hdName,
         U.el('div', { class: 'hint', text: '默认脱敏；只公开门店、姓名、岗位、健康证有效期与状态。' })
       ]));
       body.appendChild(hdGrid);
@@ -500,6 +578,100 @@
           }
         })
       ]));
+      tabBody.appendChild(body);
+    }
+
+    /* ---------------- 效期打印（飞鹅云） ---------------- */
+    function tabPrinter() {
+      var cfg = Object.assign({
+        enabled: false, user: '', ukey: '', sn: '', paper: 'label50x30', copies: 1
+      }, state.settings.feiePrinter || {});
+      var body = U.el('div', { class: 'card-body' });
+      body.appendChild(U.el('h4', { class: 'form-section-title', text: '飞鹅云打印机' }));
+      body.appendChild(U.el('p', {
+        class: 'small muted',
+        text: '在 open.feieyun.cn 注册开发者账号并把打印机 SN 添加到账号下，然后填写下方信息。员工可在「效期打印」页面选择物料并打印效期标签。'
+      }));
+      var grid = U.el('div', { class: 'form-grid two', style: { marginTop: '10px' } });
+
+      var enabledSel = U.el('select', { class: 'select' });
+      enabledSel.appendChild(U.el('option', { value: '1', text: '开启', selected: !!cfg.enabled }));
+      enabledSel.appendChild(U.el('option', { value: '0', text: '关闭', selected: !cfg.enabled }));
+      enabledSel.addEventListener('change', function () { cfg.enabled = this.value === '1'; });
+      grid.appendChild(U.el('div', { class: 'field' }, [
+        U.el('span', { class: 'field-label', text: '打印开关' }), enabledSel,
+        U.el('div', { class: 'hint', text: '关闭后员工端不显示打印入口。' })
+      ]));
+
+      function textField(label, key, placeholder, hint, type) {
+        var input = U.el('input', { class: 'input', type: type || 'text', value: cfg[key] || '', placeholder: placeholder });
+        input.addEventListener('input', function () { cfg[key] = this.value; });
+        grid.appendChild(U.el('div', { class: 'field' }, [
+          U.el('span', { class: 'field-label', text: label }), input,
+          U.el('div', { class: 'hint', text: hint })
+        ]));
+      }
+      textField('飞鹅用户名', 'user', '登录飞鹅后台的用户名', '开发者账号（注册使用的账号）');
+      textField('UKEY', 'ukey', '开发者 UKEY', '飞鹅开发者后台获取，仅超管可见', 'password');
+      textField('打印机 SN', 'sn', '打印机机身 SN', '需先在飞鹅后台把该 SN 添加到账号下');
+
+      var paperSel = U.el('select', { class: 'select' });
+      [
+        ['label40x30', '标签纸 40×30mm'],
+        ['label50x30', '标签纸 50×30mm'],
+        ['label60x40', '标签纸 60×40mm'],
+        ['ticket58', '小票机 58mm'],
+        ['ticket80', '小票机 80mm']
+      ].forEach(function (o) {
+        paperSel.appendChild(U.el('option', { value: o[0], text: o[1], selected: cfg.paper === o[0] }));
+      });
+      paperSel.addEventListener('change', function () { cfg.paper = this.value; });
+      grid.appendChild(U.el('div', { class: 'field' }, [
+        U.el('span', { class: 'field-label', text: '纸张规格' }), paperSel,
+        U.el('div', { class: 'hint', text: '标签机走标签接口，小票机走小票接口。' })
+      ]));
+
+      var copiesIn = U.el('input', { class: 'input', type: 'number', min: '1', max: '10', value: cfg.copies || 1 });
+      copiesIn.addEventListener('input', function () { cfg.copies = Number(this.value) || 1; });
+      grid.appendChild(U.el('div', { class: 'field' }, [
+        U.el('span', { class: 'field-label', text: '打印份数' }), copiesIn,
+        U.el('div', { class: 'hint', text: '每次打印的张数，1–10 份。' })
+      ]));
+      body.appendChild(grid);
+
+      var saveBtn = U.el('button', { class: 'btn btn-primary', type: 'button', text: '保存设置' });
+      var testBtn = U.el('button', { class: 'btn btn-ghost', type: 'button', text: '测试打印' });
+      saveBtn.addEventListener('click', function (e) {
+        var btn = e.currentTarget;
+        cfg.copies = Math.max(1, Math.min(10, Number(cfg.copies) || 1));
+        UI.btnLoading(btn, true, '保存中…');
+        api.saveSettings({ feiePrinter: cfg }).then(function () {
+          UI.btnLoading(btn, false);
+          UI.toast('打印设置已保存', 'success');
+          return api.getSettings();
+        }).then(function (s2) {
+          state.settings = s2;
+        }).catch(function (err) {
+          UI.btnLoading(btn, false);
+          UI.toast(err.message, 'error');
+        });
+      });
+      testBtn.addEventListener('click', function (e) {
+        var btn = e.currentTarget;
+        if (!cfg.enabled) { UI.toast('请先开启打印并保存设置', 'error'); return; }
+        var d = new Date(Date.now() + 86400000);
+        var pad = function (n) { return ('0' + n).slice(-2); };
+        var due = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' 23:00';
+        UI.btnLoading(btn, true, '发送中…');
+        api.expiryPrintLabel({ name: '效期打印测试', dueAt: due, categoryName: '测试' }).then(function (r) {
+          UI.btnLoading(btn, false);
+          UI.toast('测试标签已发送（' + (r.paperLabel || '') + ' · ' + (r.copies || 1) + ' 份）', 'success', 4000);
+        }).catch(function (err) {
+          UI.btnLoading(btn, false);
+          UI.toast(err.message, 'error', 6000);
+        });
+      });
+      body.appendChild(U.el('div', { class: 'inline-form mt-8' }, [saveBtn, testBtn]));
       tabBody.appendChild(body);
     }
 
@@ -536,7 +708,7 @@
 
       function templateEditor(def) {
         var wrap = U.el('div', { class: 'field', style: { marginTop: '12px' } });
-        wrap.appendChild(U.el('label', { class: 'label', text: def.label }));
+        wrap.appendChild(U.el('span', { class: 'field-label', text: def.label }));
         var ta = U.el('textarea', { class: 'input', rows: '4', maxlength: '1000', placeholder: '留空使用默认文案；支持换行，最长 1000 字。' });
         ta.value = def.templates[def.key] || '';
         ta.addEventListener('input', function () { def.templates[def.key] = this.value; });
@@ -601,17 +773,17 @@
 
       var grid = U.el('div', { class: 'form-grid two' });
       grid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '启用开关' }),
+        U.el('span', { class: 'field-label', text: '启用开关' }),
         enableSel,
         U.el('div', { class: 'hint', text: '关闭后不再产生新的推送，历史记录保留。' })
       ]));
       grid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '提前提醒时长' }),
+        U.el('span', { class: 'field-label', text: '提前提醒时长' }),
         U.el('div', { style: { display: 'flex', gap: '6px' } }, [advInput, unitSel]),
         U.el('div', { class: 'hint', text: '到达「截止时间 − 提前量」时推送一次；分钟 1—10080，小时 1—168。' })
       ]));
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: 'webhook 地址' }),
+        U.el('span', { class: 'field-label', text: 'webhook 地址' }),
         urlInput,
         U.el('div', { class: 'hint', text: '仅支持公网 http/https 地址；保存时会校验格式。地址可直接粘贴飞书自动化里的示例地址。' })
       ]));
@@ -689,7 +861,7 @@
       });
       retryInput.addEventListener('input', function () { wh.maxRetries = Number(this.value) || 1; });
       body.appendChild(U.el('div', { class: 'field', style: { marginTop: '12px', maxWidth: '320px' } }, [
-        U.el('label', { class: 'label', text: '最多尝试次数（含首次）' }),
+        U.el('span', { class: 'field-label', text: '最多尝试次数（含首次）' }),
         retryInput,
         U.el('div', { class: 'hint', text: '失败后按 1、2、4… 分钟退避重试；达到次数标记失败，不影响任务提交流程。' })
       ]));
@@ -811,16 +983,16 @@
       });
 
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '个人提醒 webhook 地址' }),
+        U.el('span', { class: 'field-label', text: '个人提醒 webhook 地址' }),
         pUrl,
         U.el('div', { class: 'hint', text: '与上方公共通道互不影响；仅支持公网 http/https 地址。' })
       ]));
       var pGrid = U.el('div', { class: 'form-grid two' });
       pGrid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '启用开关' }), pEnable
+        U.el('span', { class: 'field-label', text: '启用开关' }), pEnable
       ]));
       pGrid.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '最多尝试次数（含首次）' }), pRetry
+        U.el('span', { class: 'field-label', text: '最多尝试次数（含首次）' }), pRetry
       ]));
       body.appendChild(pGrid);
       body.appendChild(U.el('h4', { class: 'form-section-title', text: '个人提醒事件' }));
@@ -939,11 +1111,11 @@
       bcTpl.addEventListener('input', function () { bc.template = String(this.value || ''); });
       body.appendChild(U.el('div', { class: 'form-grid two' }, [
         U.el('div', { class: 'field' }, [
-          U.el('label', { class: 'label', text: '生日关怀开关' }), bcEnable
+          U.el('span', { class: 'field-label', text: '生日关怀开关' }), bcEnable
         ])
       ]));
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '站内通知文案模板' }), bcTpl,
+        U.el('span', { class: 'field-label', text: '站内通知文案模板' }), bcTpl,
         U.el('div', { class: 'hint', text: '占位符：{displayName} 姓名（含昵称）、{name} 真实姓名、{year} 年份、{storeName} 门店名。留空使用默认温暖文案。' })
       ]));
       var bcSave = U.el('button', { class: 'btn btn-primary', type: 'button', text: '保存生日关怀设置' });

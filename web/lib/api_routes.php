@@ -22,6 +22,15 @@ require_once __DIR__ . '/feedback_actions.php';
 require_once __DIR__ . '/expiry_actions.php';
 require_once __DIR__ . '/daily_shift_actions.php';
 require_once __DIR__ . '/push_actions.php';
+require_once __DIR__ . '/food_safety_actions.php';
+require_once __DIR__ . '/scrap_actions.php';
+require_once __DIR__ . '/review_actions.php';
+require_once __DIR__ . '/new_product_actions.php';
+require_once __DIR__ . '/certificate_actions.php';
+require_once __DIR__ . '/raise_actions.php';
+require_once __DIR__ . '/inventory_actions.php';
+require_once __DIR__ . '/feie_printer.php';
+require_once __DIR__ . '/expiry_print_actions.php';
 
 function api_routes()
 {
@@ -179,6 +188,10 @@ function api_routes()
         'public.healthMaterial' => 'api_public_health_material',
         'public.notice' => 'api_public_notice',
         'public.siteTitle' => 'api_public_site_title',
+        'public.expiryPrintData' => 'api_public_expiry_print_data',
+        'public.expiryPrint' => 'api_public_expiry_print',
+        'public.expiryPrintRecords' => 'api_public_expiry_print_records',
+        'public.expiryPrintReprint' => 'api_public_expiry_print_reprint',
 
         'health.verify.list' => 'api_health_verify_list',
         'health.verify.history' => 'api_health_verify_history',
@@ -215,6 +228,44 @@ function api_routes()
         'expiry.dueList' => 'api_expiry_due_list',
         'expiry.dayList' => 'api_expiry_day_list',
         'expiry.process' => 'api_expiry_process',
+        'expiry.printerStatus' => 'api_expiry_printer_status',
+        'expiry.printLabel' => 'api_expiry_print_label',
+        'expiry.printConfig' => 'api_expiry_print_config',
+        'expiry.printRecords' => 'api_expiry_print_records',
+        'expiry.printMaterial' => 'api_expiry_print_material',
+        'expiry.printReprint' => 'api_expiry_print_reprint',
+        'expiry.printAdminData' => 'api_expiry_print_admin_data',
+        'expiry.printMaterialSave' => 'api_expiry_print_material_save',
+        'expiry.printMaterialDelete' => 'api_expiry_print_material_delete',
+
+        'foodSafety.list' => 'api_food_safety_list',
+        'foodSafety.save' => 'api_food_safety_save',
+        'foodSafety.remove' => 'api_food_safety_remove',
+        'foodSafety.scrap' => 'api_food_safety_scrap',
+        'foodSafety.healthList' => 'api_food_safety_health_list',
+        'inventory.get' => 'api_inventory_get',
+        'inventory.overview' => 'api_inventory_overview',
+        'inventory.save' => 'api_inventory_save',
+        'inventory.import' => 'api_inventory_import',
+        'scrap.list' => 'api_scrap_list',
+        'scrap.save' => 'api_scrap_save',
+        'scrap.remove' => 'api_scrap_remove',
+        'review.list' => 'api_review_list',
+        'review.add' => 'api_review_add',
+        'review.reply' => 'api_review_reply',
+        'review.remove' => 'api_review_remove',
+        'review.setRating' => 'api_review_set_rating',
+
+        'newProduct.list' => 'api_new_product_list',
+        'newProduct.save' => 'api_new_product_save',
+        'newProduct.remove' => 'api_new_product_remove',
+        'raise.list' => 'api_raise_list',
+        'raise.submit' => 'api_raise_submit',
+        'raise.review' => 'api_raise_review',
+        'certificate.list' => 'api_cert_list',
+        'certificate.save' => 'api_cert_save',
+        'certificate.delete' => 'api_cert_delete',
+        'certificate.summary' => 'api_cert_summary',
 
         'backup.export' => 'api_backup_export',
         'backup.restore' => 'api_backup_restore',

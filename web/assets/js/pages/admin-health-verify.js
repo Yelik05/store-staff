@@ -227,13 +227,13 @@
         })
       ]));
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '核验结论' }), chips
+        U.el('span', { class: 'field-label', text: '核验结论' }), chips
       ]));
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '核验备注' }), remark
+        U.el('span', { class: 'field-label', text: '核验备注' }), remark
       ]));
       body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '核验结果截图 / 材料（可选）' }),
+        U.el('span', { class: 'field-label', text: '核验结果截图 / 材料（可选）' }),
         U.el('div', { class: 'flex-between', style: { gap: '8px', marginBottom: '6px' } }, [uploadBtn, fileInput]),
         materialBox
       ]));

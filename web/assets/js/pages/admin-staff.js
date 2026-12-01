@@ -27,7 +27,13 @@
         html: UI.icon('download', 16) + '<span>导出名单</span>',
         onclick: exportList
       });
-      head.appendChild(U.el('div', { class: 'page-actions' }, [exportBtn]));
+      head.appendChild(U.el('div', { class: 'page-actions' }, [
+        U.el('a', {
+          class: 'btn btn-ghost btn-sm', href: 'admin-health-verify.html',
+          html: UI.icon('shield', 16) + '<span>健康证核验</span>'
+        }),
+        exportBtn
+      ]));
     }
     content.appendChild(head);
 

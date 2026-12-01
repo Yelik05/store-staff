@@ -8,15 +8,36 @@
   window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });
 
   window.Pages['profile'] = function () {
-    var main = Layout.staffShell({ title: '主页', active: 'profile' }, UI.skeleton(3));
+    var ses = Auth.current();
+    var cached = Store.getStaff(ses.staffId) || {};
+    var main = Layout.staffShell({
+      title: '今日当班',
+      active: 'profile',
+      subtitle: UI.displayName(cached.name || ses.name, cached.nickname),
+      stats: [
+        { value: '—', label: '待办任务' },
+        { value: '—', label: '已逾期' },
+        { value: '—', label: '量化分' }
+      ],
+      hideBanner: true
+    }, UI.skeleton(3));
 
     api.getMe().then(function (staff) {
-      return Promise.all([loadSalaryCard(), loadScoreCard(), loadShiftCard()]).then(function (r) {
-        return { staff: staff, salary: r[0], score: r[1], shift: r[2] };
+      return Promise.all([loadSalaryCard(), loadTaskCard(), loadScoreCard(), loadDueToday(), loadHealthSoon()]).then(function (r) {
+        return { staff: staff, salary: r[0], task: r[1], score: r[2], due: r[3], health: r[4] };
       });
     }).then(function (data) {
+      var staff = data.staff;
+      Layout.updateHero({
+        subtitle: UI.displayName(staff.name, staff.nickname),
+        stats: [
+          { value: data.task ? data.task.pending : '—', label: '待办任务' },
+          { value: data.task ? data.task.overdue : '—', label: '已逾期' },
+          { value: data.score ? data.score.total : '—', label: '量化分' }
+        ]
+      });
       main.innerHTML = '';
-      main.appendChild(render(data.staff, data.salary, data.score, data.shift));
+      main.appendChild(render(data.staff, data.salary, data.task, data.due, data.health));
       maybeShowUnread();
     }).catch(function (e) {
       main.innerHTML = '';
@@ -33,22 +54,48 @@
       }).catch(function () { return null; });
     }
 
+    function loadTaskCard() {
+      return api.taskMyList().then(function (res) {
+        return {
+          pending: Math.max(0, Number(res && res.todayPending || 0)),
+          overdue: Math.max(0, Number(res && res.overdueCount || 0))
+        };
+      }).catch(function () { return null; });
+    }
+
     function loadScoreCard() {
       return api.getMyScores().then(function (list) {
         if (!list || !list.length) return null;
         var cur = U.curMonth();
-        var row = list.filter(function (x) { return x.month === cur; })[0] || list[list.length - 1];
-        return row || null;
+        return list.filter(function (x) { return x.month === cur; })[0] || list[list.length - 1] || null;
       }).catch(function () { return null; });
     }
 
-    function loadShiftCard() {
-      return api.getTodayShift().catch(function () { return null; });
+    function loadDueToday() {
+      return api.expiryDueList({ date: U.today() }).then(function (res) {
+        return (res && res.list) || [];
+      }).catch(function () { return null; });
     }
 
-    function render(staff, salary, score, shift) {
+    /* 临期健康证（30 天内到期）与萌新站未完成名单 */
+    function loadHealthSoon() {
+      return api.foodSafetyHealthList().then(function (res) {
+        var list = (res && res.list) || [];
+        return {
+          soon: list.filter(function (x) { return x.state === 'soon'; }),
+          rookieMissing: list.filter(function (x) { return !x.rookieKey; })
+        };
+      }).catch(function () { return null; });
+    }
+
+    function render(staff, salary, task, due, health) {
       var wrap = U.el('div');
       var info = api.expiryInfo(staff);
+
+      /* 顶部轮播公告：优先展示未读通知，无通知时展示食安提醒 */
+      var noticeSlot = U.el('div', { class: 'v10-notice-slot' });
+      wrap.appendChild(noticeSlot);
+      Layout.mountNoticeBar(noticeSlot);
 
       if (info.health.state === 'expired') {
         wrap.appendChild(U.el('div', { class: 'alert alert-danger' }, [
@@ -80,28 +127,82 @@
         ]));
       }
 
-      /* 个人信息卡：姓名 + 职位/用工标签同一行；不展示门店工号与在职状态 */
-      var hero = U.el('div', { class: 'profile-hero' });
-      hero.appendChild(UI.userAvatar(staff.name, staff.avatar, 'profile-photo'));
-      hero.appendChild(U.el('div', { class: 'grow', style: { minWidth: '0' } }, [
-        U.el('h2', { class: 'profile-name-row' }, [
-          U.el('span', { class: 'profile-name', text: UI.displayName(staff.name, staff.nickname) }),
-          UI.badge(staff.position, 'brand'),
-          UI.badge(staff.employmentType, 'muted')
-        ]),
-        U.el('div', { class: 'profile-meta', text: '入职 ' + U.fmtDate(staff.hireDate) })
-      ]));
-      wrap.appendChild(hero);
+      /* 常用入口：红色圆角图标网格，放在内容层顶部 */
+      var entryNav = U.el('nav', { class: 'icon-grid v10-icon-grid', 'aria-label': '常用功能' });
+      var isSuper = !!(Auth.isSuper && Auth.isSuper());
+      var isAssistant = staff.position === '店助';
+      var entries = [
+        { href: 'attendance.html', icon: 'clock', label: '我的考勤' },
+        { href: 'schedule.html', icon: 'calendar', label: '我的日程' },
+        { href: 'reimburse.html', icon: 'money', label: '我的报销' },
+        { href: 'contacts.html', icon: 'users', label: '门店人员' },
+        { href: 'food-safety.html', icon: 'shield', label: '食安档案' },
+        { href: 'expiry.html', icon: 'clock', label: '效期管理' },
+        { href: 'inventory.html', icon: 'clipboard', label: '月底盘点' },
+        { href: 'reviews.html', icon: 'star', label: '差评复盘' },
+        { href: 'scrap.html', icon: 'trash', label: '物料报废' },
+        { href: 'raise-apply.html', icon: 'money', label: '涨薪申请' }
+      ];
+      if (isSuper) {
+        /* 超管：审批集中在后台审批中心，主页不再保留排班、报销、涨薪入口 */
+        entries = [
+          { href: 'approval-center.html', icon: 'check', label: '审批中心' },
+          { href: 'attendance.html', icon: 'clock', label: '我的考勤' },
+          { href: 'contacts.html', icon: 'users', label: '门店人员' },
+          { href: 'food-safety.html', icon: 'shield', label: '食安档案' },
+          { href: 'expiry.html', icon: 'clock', label: '效期管理' },
+          { href: 'inventory.html', icon: 'clipboard', label: '月底盘点' },
+          { href: 'reviews.html', icon: 'star', label: '差评复盘' },
+          { href: 'scrap.html', icon: 'trash', label: '物料报废' }
+        ];
+      } else if (isAssistant) {
+        /* 店助：不显示涨薪申请 */
+        entries = entries.filter(function (x) { return x.href !== 'raise-apply.html'; });
+      }
+      entries.forEach(function (x) {
+        var cell = U.el('a', { class: 'icon-cell', href: x.href }, [
+          U.el('span', { class: 'icon-tile', html: UI.icon(x.icon, 22) }),
+          U.el('span', { class: 'icon-label', text: x.label })
+        ]);
+        entryNav.appendChild(cell);
+      });
+      wrap.appendChild(entryNav);
 
-      /* 薪资与量化分同一行并排 */
-      var duo = U.el('div', { class: 'profile-duo' });
+      /* 待办任务与薪资同一行并排 */
+      var duo = U.el('div', { class: 'profile-duo v10-duo' });
+
+      /* 待办任务卡片 */
+      var taskCard = U.el('div', { class: 'card card-white' });
+      taskCard.appendChild(cardHead('待办任务', 'tasks.html'));
+      var tb = U.el('div', { class: 'card-body v10-todo-body' });
+      if (task) {
+        tb.appendChild(todoRow('red', '待处理', task.pending));
+        tb.appendChild(todoRow('amber', '已逾期', task.overdue));
+      } else {
+        tb.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无待办任务' }));
+      }
+      taskCard.appendChild(tb);
+      duo.appendChild(taskCard);
 
       /* 薪资卡片 */
       var salaryCard = U.el('div', { class: 'card' });
       salaryCard.appendChild(cardHead('薪资', 'salary.html'));
       var sb = U.el('div', { class: 'card-body' });
       if (salary) {
-        sb.appendChild(U.el('div', { class: 'sum-value', text: U.money(salary.salary.netPay) }));
+        var masked = true;
+        var amountEl = U.el('div', {
+          class: 'sum-value salary-amount', role: 'button', tabindex: '0', title: '点击显示 / 隐藏金额'
+        });
+        function paintAmount() {
+          amountEl.textContent = masked ? '****' : U.money(salary.salary.netPay);
+          amountEl.classList.toggle('is-masked', masked);
+        }
+        paintAmount();
+        amountEl.addEventListener('click', function () { masked = !masked; paintAmount(); });
+        amountEl.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); masked = !masked; paintAmount(); }
+        });
+        sb.appendChild(amountEl);
         sb.appendChild(U.el('p', { class: 'small muted', style: { margin: '2px 0 0' }, text: U.monthLabel(salary.month) + ' 实发工资' }));
       } else {
         sb.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无已发布薪资' }));
@@ -109,177 +210,165 @@
       salaryCard.appendChild(sb);
       duo.appendChild(salaryCard);
 
-      /* 量化分卡片 */
-      var delta = 0;
-      if (score && score.adjust) {
-        delta = score.adjust.reduce(function (sum, a) { return sum + Number(a.value || 0); }, 0);
-      }
-      var scoreCard = U.el('div', { class: 'card' });
-      scoreCard.appendChild(cardHead('量化分', 'score.html'));
-      var scb = U.el('div', { class: 'card-body' });
-      if (score) {
-        var deltaText = delta === 0 ? '本月无增减' : ('本月 ' + (delta > 0 ? '+' : '') + U.round2(delta) + ' 分');
-        scb.appendChild(U.el('div', { class: 'sum-value', text: String(score.total) }));
-        scb.appendChild(U.el('div', {
-          class: 'small',
-          style: {
-            marginTop: '2px', color: delta > 0 ? 'var(--success)' : (delta < 0 ? 'var(--danger)' : 'var(--ink-3)'),
-            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
-          },
-          text: deltaText
-        }));
-        scb.appendChild(U.el('p', { class: 'small muted', style: { margin: '2px 0 0' }, text: U.monthLabel(score.month) + ' · ' + score.grade + ' 级' }));
-      } else {
-        scb.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无已发布量化分' }));
-      }
-      scoreCard.appendChild(scb);
-      duo.appendChild(scoreCard);
-
-      /* 今日排班：员工看本人；超管可通过弹层设置任意在职员工 */
-      if (shift) wrap.appendChild(shiftCard(shift));
-
-      /* 生日关怀横幅：位于今日排班之后、薪资量化之前 */
+      /* 生日关怀横幅：位于薪资卡片之前 */
       var bdaySlot = U.el('div', { class: 'birthday-slot birthday-slot-inline' });
       wrap.appendChild(bdaySlot);
       Layout.mountBirthdayBanner(bdaySlot);
 
-      /* 薪资与量化分同一行并排 */
       wrap.appendChild(duo);
 
-      /* 常用入口 */
-      var entryCard = U.el('div', { class: 'card' });
-      [
-        { href: 'attendance.html', icon: 'clock', label: '我的考勤', desc: '查看本月打卡与工时汇总' },
-        { href: 'schedule.html', icon: 'calendar', label: '我的日程', desc: '安排个人日程并接收提醒' },
-        { href: 'reimburse.html', icon: 'money', label: '我的报销', desc: '提交与查看报销进度' },
-        { href: 'contacts.html', icon: 'users', label: '门店通讯录', desc: '查看同事并发送私信' },
-        { action: true, icon: 'bell', label: '匿名反馈', desc: '匿名提交问题与建议，直接送达店长' }
-      ].forEach(function (x) {
-        var row = U.el('a', { class: 'entry-row', href: x.action ? 'javascript:void(0)' : x.href }, [
-          U.el('span', { class: 'entry-row-left' }, [
-            U.el('span', { class: 'icon', html: UI.icon(x.icon, 18) }),
-            U.el('span', {}, [
-              U.el('span', { class: 'strong', style: { display: 'block' }, text: x.label }),
-              U.el('span', { class: 'small muted', text: x.desc })
-            ])
-          ]),
-          U.el('span', { class: 'muted', style: { fontSize: '18px', lineHeight: '1' }, text: '›' })
-        ]);
-        if (x.action) {
-          row.addEventListener('click', function (e) {
-            e.preventDefault();
-            openFeedbackForm();
-          });
-        }
-        entryCard.appendChild(row);
-      });
+      /* 当天到期产品：导航卡片下方，按到期时间展示，未处理优先 */
+      wrap.appendChild(dueTodayCard(due));
 
-      /* 超管快捷导入：复用 ImportFlow，与后台台账页头同一套上传/预览/确认流程 */
-      if (Auth.isSuper()) {
-        var importRow = U.el('div', { class: 'entry-import-row' });
-        [
-          { mode: 'salary', label: '导入薪资', icon: 'money' },
-          { mode: 'attendance', label: '导入考勤', icon: 'clock' }
-        ].forEach(function (x) {
-          importRow.appendChild(U.el('button', {
-            class: 'btn btn-ghost entry-import-btn', type: 'button',
-            onclick: function () { ImportFlow.pick(x.mode); }
-          }, [
-            U.el('span', { class: 'icon', html: UI.icon(x.icon, 16) }),
-            U.el('span', { class: 'entry-import-text', text: x.label })
-          ]));
-        });
-        entryCard.appendChild(importRow);
-      }
-      wrap.appendChild(entryCard);
+      /* 临期健康证提醒：当天到期产品下方 */
+      wrap.appendChild(healthSoonCard(health ? health.soon : null));
+
+      /* 萌新站未完成提醒：临期健康证下方 */
+      var rookie = rookieCard(health, staff, isSuper);
+      if (rookie) wrap.appendChild(rookie);
 
       wrap.appendChild(U.el('p', { class: 'text-center small muted', text: '如对分数或薪资有疑问，请当面联系店长核对' }));
       return wrap;
     }
 
-    function shiftCard(data) {
+    /* 临期健康证提醒卡片 */
+    function healthSoonCard(list) {
       var card = U.el('div', { class: 'card' });
-      card.appendChild(U.el('div', { class: 'card-head' }, [
-        U.el('div', { class: 'card-title', text: '今日排班' }),
-        U.el('span', { class: 'small muted', text: U.fmtDate(data.date) })
-      ]));
-      var body = U.el('div', { class: 'card-body shift-card-body' });
-      var recs = (data.records && data.records.length) ? data.records : (data.record ? [data.record] : []);
-      if (recs.length) {
-        recs.forEach(function (rec) {
-          var row = U.el('div', { class: 'shift-seg' });
-          row.appendChild(U.el('div', { class: 'shift-time', text: rec.startTime + ' - ' + rec.endTime }));
-          var tags = U.el('div', { class: 'shift-tags' });
-          var station = UI.badge(rec.stationName || '未设置岗位', 'brand');
-          station.classList.add('shift-station');
-          tags.appendChild(station);
-          if (rec.task) {
-            var low = UI.badge('低峰 · ' + rec.task, 'muted');
-            low.classList.add('shift-low');
-            low.setAttribute('title', rec.task);
-            tags.appendChild(low);
-          }
-          row.appendChild(tags);
-          body.appendChild(row);
-        });
+      card.appendChild(cardHead('临期健康证提醒', 'fs-health.html'));
+      var body = U.el('div', { class: 'card-body' });
+      if (list === null) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无法获取健康证信息' }));
+      } else if (!list.length) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无临期健康证' }));
       } else {
-        body.appendChild(U.el('div', { class: 'shift-empty', text: '今日暂无排班' }));
-      }
-      body.appendChild(U.el('div', { class: 'shift-reminder', text: data.reminder }));
-      if (Auth.isSuper()) {
-        var btn = U.el('button', { class: 'btn btn-ghost btn-sm shift-set-btn', type: 'button', text: '进入排班表' });
-        btn.addEventListener('click', function () { location.href = 'shift-board.html'; });
-        body.appendChild(btn);
+        var box = U.el('div', { class: 'health-soon-list' });
+        list.slice(0, 4).forEach(function (s) {
+          box.appendChild(U.el('div', { class: 'health-soon-row' }, [
+            U.el('span', { class: 'health-soon-name', text: s.name }),
+            U.el('span', {
+              class: 'health-soon-meta',
+              text: '有效期至 ' + (s.healthCertExpiry || '—') + (s.days !== null && s.days !== undefined ? ' · 剩 ' + s.days + ' 天' : '')
+            })
+          ]));
+        });
+        body.appendChild(box);
+        body.appendChild(U.el('p', {
+          class: 'health-soon-foot',
+          text: list.length > 4 ? '共 ' + list.length + ' 人临期，请及时更新健康证' : '请及时更新临期健康证'
+        }));
       }
       card.appendChild(body);
       return card;
     }
 
-    /* 匿名反馈：内容必填、500 字以内；提交后由后端写站内消息并推送店长个人提醒 */
-    function openFeedbackForm() {
-      var input = U.el('textarea', {
-        class: 'input', rows: 5, maxlength: 500,
-        placeholder: '请描述你遇到的问题、建议或需要协助的事项…',
-        style: { resize: 'vertical', minHeight: '110px' }
-      });
-      var body = U.el('div', {}, [
-        U.el('p', { class: 'small muted', style: { margin: '0 0 8px' }, text: '反馈将直接发送给店长（超级管理员）；可重复提交，10 分钟内最多 3 条。' }),
-        input,
-        U.el('div', {
-          class: 'small muted', style: { marginTop: '6px' },
-          text: '匿名提交：店长只看到反馈内容与提交时间，看不到你的姓名、工号；请勿在内容中填写个人信息。'
-        })
-      ]);
-      UI.openModal({
-        title: '匿名反馈',
-        body: body,
-        footer: [
-          { text: '取消' },
-          {
-            text: '提交', class: 'btn-primary', close: false,
-            onClick: function (btn, close) {
-              var text = String(input.value || '').trim();
-              if (text.length < 2) { UI.toast('请填写反馈内容', 'error'); return false; }
-              if (text.length > 500) { UI.toast('反馈内容不能超过 500 字', 'error'); return false; }
-              btn.disabled = true;
-              api.submitFeedback({ content: text }).then(function () {
-                btn.disabled = false;
-                input.value = '';
-                UI.toast('已收到你的反馈，感谢！');
-                close();
-              }).catch(function (e) {
-                btn.disabled = false;
-                UI.toast(e.message, 'error');
-              });
-              return false;
-            }
-          }
-        ]
-      });
+    /* 萌新站未完成提醒：超管看全店未完成人数，普通员工看个人状态 */
+    function rookieCard(health, staff, isSuper) {
+      if (isSuper) {
+        var missing = health && health.rookieMissing;
+        if (!missing || !missing.length) return null;
+        var card = U.el('div', { class: 'card' });
+        card.appendChild(cardHead('萌新站未完成提醒', 'fs-health.html'));
+        var body = U.el('div', { class: 'card-body' });
+        var box = U.el('div', { class: 'health-soon-list' });
+        missing.slice(0, 4).forEach(function (x) {
+          box.appendChild(U.el('div', { class: 'health-soon-row' }, [
+            U.el('span', { class: 'health-soon-name', text: x.name }),
+            U.el('span', { class: 'health-soon-meta', text: '萌新站未完成' })
+          ]));
+        });
+        body.appendChild(box);
+        body.appendChild(U.el('p', {
+          class: 'health-soon-foot',
+          text: missing.length > 4 ? '共 ' + missing.length + ' 名员工未完成萌新站上传' : '请提醒员工尽快完成萌新站学习并上传截图'
+        }));
+        card.appendChild(body);
+        return card;
+      }
+
+      var done = !!((staff && staff.files) || {}).rookieCert;
+      if (done) return null;
+      var mine = U.el('div', { class: 'card' });
+      mine.appendChild(cardHead('萌新站未完成提醒', 'profile-edit.html'));
+      var mb = U.el('div', { class: 'card-body' });
+      mb.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '请完成萌新站学习并上传截图，上传后需店长审核。' }));
+      mine.appendChild(mb);
+      return mine;
     }
 
-    /* 进入主页先弹未读通知：同一登录会话只弹一次，未读数量变化后可再弹；不改已读状态 */
+    function dueTodayCard(list) {
+      var card = U.el('div', { class: 'card' });
+      card.appendChild(cardHead('当天到期产品', 'expiry.html'));
+      var body = U.el('div', { class: 'card-body' });
+      if (list === null) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无法获取当天到期产品' }));
+        card.appendChild(body);
+        return card;
+      }
+      if (!list.length) {
+        var empty = U.el('div', { class: 'expiry-today-empty' }, [
+          U.el('span', { class: 'expiry-today-empty-icon', html: UI.icon('check', 16) }),
+          U.el('span', { text: '今天没有到期产品' })
+        ]);
+        body.appendChild(empty);
+        card.appendChild(body);
+        return card;
+      }
+      var rows = list.slice().sort(function (a, b) {
+        var ap = a.status === 'processed' || a.status === 'scrapped' ? 1 : 0;
+        var bp = b.status === 'processed' || b.status === 'scrapped' ? 1 : 0;
+        if (ap !== bp) return ap - bp;
+        return String(a.dueAt).localeCompare(String(b.dueAt));
+      });
+      var pending = rows.filter(function (r) {
+        return r.status !== 'processed' && r.status !== 'scrapped';
+      }).length;
+      var wrapList = U.el('div', { class: 'expiry-today-list' });
+      rows.forEach(function (r) {
+        var m = /(\d{1,2}):(\d{2})/.exec(String(r.dueAt || ''));
+        var time = m ? (U.pad(Number(m[1])) + ':' + m[2]) : '闭店';
+        wrapList.appendChild(U.el('div', { class: 'expiry-today-row' }, [
+          U.el('span', { class: 'expiry-today-name' }, [
+            U.el('span', { class: 'expiry-today-text', text: r.materialName || '未命名产品' }),
+            dueStatusBadge(r.status)
+          ]),
+          U.el('span', { class: 'expiry-today-time', text: time })
+        ]));
+      });
+      body.appendChild(wrapList);
+      body.appendChild(U.el('p', {
+        class: 'expiry-today-foot',
+        text: '共 ' + rows.length + ' 项' + (pending ? ' · 待处理 ' + pending + ' 项' : ' · 已全部处理')
+      }));
+      card.appendChild(body);
+      return card;
+    }
+
+    function dueStatusBadge(status) {
+      if (status === 'scrapped') return UI.badge('已报废', 'danger');
+      if (status === 'processed') return UI.badge('已处理', 'success');
+      return UI.badge('未处理', 'danger');
+    }
+
+    /* 进入主页先弹未读通知：每次进入主页有未读即弹；点条目或「查看」会标记已读，「稍后再读」保持未读 */
     var UNREAD_TYPE = { task: '任务', notice: '公告', system: '系统', birthday: '生日', leave: '排休', shift: '排班', reimburse: '报销', salary: '薪资', score: '积分', feedback: '反馈' };
+
+    /* 标记单条已读并同步角标/轮播；失败不阻断用户查看详情 */
+    function markUnreadRead(m) {
+      if (!m || !m.id || typeof api.messageRead !== 'function') return null;
+      return api.messageRead(m.id).then(function () {
+        if (Layout.refreshMessageUnread) Layout.refreshMessageUnread();
+        if (Layout.refreshNoticeUnread) Layout.refreshNoticeUnread();
+        if (Layout.refreshBanner) Layout.refreshBanner();
+      }).catch(function () {});
+    }
+
+    /* 先标记已读，再跳转；无接口时直接跳转 */
+    function openUnread(m) {
+      var go = function () { location.href = m.link; };
+      var mark = markUnreadRead(m);
+      if (mark) mark.then(go); else go();
+    }
+
     /* 每次进入主页（点击底栏主页 / 刷新 / 登录落地）有未读即弹；关闭后不立即重弹，下次进入再弹 */
     function maybeShowUnread() {
       if (!api.messageUnreadList) return;
@@ -296,26 +385,35 @@
           row.addEventListener('click', function () {
             if (!m.link) return;
             if (layer) layer.close();
-            location.href = m.link;
+            openUnread(m);
           });
           wrap.appendChild(row);
         });
         layer = UI.openModal({
           title: '未读通知（' + list.length + '）',
-          subtitle: '仅提醒，不会自动标记已读；可点条目查看或稍后再读',
+          subtitle: '点「查看」会打开详情并标记为已读；「稍后再读」保留未读提醒',
           body: wrap,
           footer: [
             { text: '稍后再读', class: 'btn-ghost' },
             {
               text: '查看', class: 'btn-primary', onClick: function () {
                 var first = list.filter(function (m) { return m.link; })[0];
-                location.href = first ? first.link : 'messages.html';
+                if (!first) { location.href = 'messages.html'; return false; }
+                openUnread(first);
                 return false;
               }
             }
           ]
         });
       }).catch(function () {});
+    }
+
+    function todoRow(color, label, value) {
+      return U.el('div', { class: 'todo-row' }, [
+        U.el('span', { class: 'todo-dot ' + color }),
+        U.el('span', { text: label }),
+        U.el('b', { text: String(Math.max(0, Number(value) || 0)) })
+      ]);
     }
 
     function cardHead(title, href) {

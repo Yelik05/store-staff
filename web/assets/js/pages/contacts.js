@@ -1,4 +1,4 @@
-/* P19 员工端 — 门店通讯录 */
+/* P19 员工端 — 门店人员 */
 (function () {
   'use strict';
 
@@ -6,10 +6,13 @@
 
   window.Pages['contacts'] = function () {
     var state = { list: [], keyword: '', store: null };
-    var main = Layout.staffShell({ title: '门店通讯录', active: 'profile', back: 'profile.html' }, UI.skeleton(2));
+    var main = Layout.staffShell({ title: '门店人员', active: 'profile', back: 'profile.html' }, UI.skeleton(2));
 
     api.staffContacts().then(function (res) {
-      state.list = res.list || [];
+      /* 飞书工号为「测试账号」的内部测试账号不在通讯录展示 */
+      state.list = (res.list || []).filter(function (s) {
+        return String(s.feishuEmpNo || '').trim() !== '测试账号';
+      });
       state.store = res.store || null;
       render();
     }).catch(function (e) {
@@ -49,83 +52,35 @@
           return;
         }
         var card = U.el('div', { class: 'card' });
-        var myId = (Auth.current() || {}).staffId || '';
         list.forEach(function (s) {
-          var actions = U.el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flex: '0 0 auto' } }, [
-            U.el('a', { class: 'btn btn-ghost btn-sm', href: 'tel:' + s.phone, text: '拨号' }),
-            s.id === myId ? null : U.el('button', {
-              class: 'btn btn-ghost btn-sm', type: 'button', text: '发消息',
-              onclick: function () { openCompose(s); }
+          var profileHref = 'user-profile.html?id=' + encodeURIComponent(s.id);
+          var main = U.el('div', { class: 'data-row-main data-row-link', role: 'button', tabindex: '0' }, [
+            U.el('div', { class: 'data-row-title' }, [
+              U.el('span', { text: s.displayName || s.name }),
+              s.position ? UI.badge(s.position, s.position === '店长' ? 'brand' : (s.position === '店助' ? 'info' : 'muted')) : null
+            ]),
+            U.el('div', { class: 'data-row-meta', text: (U.empNoOf(s) ? U.empNoOf(s) + ' · ' : '') + (s.employmentType || '') }),
+            U.el('div', {
+              class: 'data-row-meta',
+              text: '入职 ' + (s.hireDate || '未登记') + ' · 健康证 ' + (s.healthCertExpiry || '未登记') + ' · 萌新站 ' + (s.rookieDone ? '已完成' : '未完成')
             })
           ]);
-          var profileHref = 'user-profile.html?id=' + encodeURIComponent(s.id);
-          var row = U.el('div', { class: 'contact-row' }, [
+          main.addEventListener('click', function () { location.href = profileHref; });
+          main.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); location.href = profileHref; }
+          });
+          var row = U.el('div', { class: 'data-row' }, [
             U.el('a', { href: profileHref, 'aria-label': '查看' + (s.displayName || s.name) + '的主页' }, [
               UI.userAvatar(s.name, s.avatar, 'avatar-sm')
             ]),
-            U.el('div', { class: 'contact-main', style: { cursor: 'pointer' } }, [
-              U.el('div', { class: 'flex-between', style: { gap: '8px' } }, [
-                U.el('strong', { style: { fontSize: '14.5px' }, text: s.displayName || s.name }),
-                s.position ? UI.badge(s.position, s.position === '店长' ? 'brand' : (s.position === '店助' ? 'info' : 'muted')) : null
-              ]),
-              U.el('div', { class: 'small muted', style: { marginTop: '3px' }, text: (U.empNoOf(s) ? U.empNoOf(s) + ' · ' : '') + (s.employmentType || '') })
-            ]),
-            actions
+            main
           ]);
-          row.querySelector('.contact-main').addEventListener('click', function () {
-            location.href = profileHref;
-          });
           card.appendChild(row);
         });
         listBox.appendChild(card);
-        listBox.appendChild(U.el('p', { class: 'small muted', style: { marginTop: '10px', textAlign: 'center' }, text: '通讯录仅限门店内部使用，请勿外传。' }));
+        listBox.appendChild(U.el('p', { class: 'small muted', style: { marginTop: '10px', textAlign: 'center' }, text: '人员信息仅限门店内部使用，请勿外传。' }));
       }
       paint();
-    }
-
-    /* 给同事发私信：进入对方「信息通知」列表，与系统消息同处展示 */
-    function openCompose(s) {
-      var name = s.displayName || s.name;
-      var input = U.el('textarea', {
-        class: 'input', rows: 4, maxlength: 500,
-        placeholder: '输入消息内容（500 字以内）…',
-        style: { minHeight: '104px', resize: 'vertical', lineHeight: '1.6' }
-      });
-      var counter = U.el('div', { class: 'hint', text: '0 / 500' });
-      input.addEventListener('input', function () {
-        counter.textContent = input.value.length + ' / 500';
-      });
-      var body = U.el('div');
-      body.appendChild(U.el('div', { class: 'field' }, [
-        U.el('label', { class: 'label', text: '发送给 ' + name }),
-        input,
-        counter
-      ]));
-      body.appendChild(U.el('p', { class: 'hint', text: '消息会进入对方的「信息通知」，对方可直接回复。' }));
-      UI.openModal({
-        title: '发消息给 ' + name,
-        body: body,
-        footer: [
-          { text: '取消', class: 'btn-ghost' },
-          {
-            text: '发送', class: 'btn-primary',
-            onClick: function (btn, close) {
-              var text = String(input.value || '').trim();
-              if (!text) { UI.toast('请输入消息内容', 'error'); return false; }
-              UI.btnLoading(btn, true, '发送中…');
-              api.sendMessage({ toStaffId: s.id, body: text }).then(function () {
-                UI.btnLoading(btn, false);
-                close();
-                UI.toast('已发送给 ' + name, 'success');
-              }).catch(function (e) {
-                UI.btnLoading(btn, false);
-                UI.toast(e.message, 'error');
-              });
-              return false;
-            }
-          }
-        ]
-      });
     }
   };
 })();
