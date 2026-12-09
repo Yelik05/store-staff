@@ -35,7 +35,7 @@
       main.innerHTML = '';
 
       main.appendChild(U.el('div', { class: 'page-head' }, [
-        U.el('p', { text: '昵称与头像保存后立即生效；手机号、现居住地址与四证附件提交后需店长审核。' })
+        U.el('p', { text: '昵称、头像与住宿登记保存后立即生效；手机号、现居住地址与四证附件提交后需店长审核。' })
       ]));
 
       /* 昵称与头像 */
@@ -97,6 +97,7 @@
         UI.btnLoading(saveBtn, true, '保存中…');
         api.saveMyProfile(payload).then(function () {
           UI.btnLoading(saveBtn, false);
+          api.invalidate('staff.me:');
           UI.toast('已保存，姓名展示已更新', 'success');
         }).catch(function (e) {
           UI.btnLoading(saveBtn, false);
@@ -106,6 +107,42 @@
       body.appendChild(saveBtn);
       card.appendChild(body);
       main.appendChild(card);
+
+      /* 住宿登记：勾选后首页显示「宿舍水电」 */
+      var dormCard = U.el('div', { class: 'card' });
+      dormCard.appendChild(U.el('div', { class: 'card-head' }, [
+        U.el('div', { class: 'card-title', text: '住宿登记' })
+      ]));
+      var db = U.el('div', { class: 'card-body' });
+      var dormCheck = U.el('input', { type: 'checkbox' });
+      dormCheck.checked = !!s.dorm;
+      var dormLabel = U.el('label', {
+        class: 'flex gap-8',
+        style: { alignItems: 'center', cursor: 'pointer', fontSize: '15px' }
+      }, [dormCheck, U.el('span', { text: '我住宿舍' })]);
+      db.appendChild(dormLabel);
+      db.appendChild(U.el('p', {
+        class: 'small muted',
+        style: { margin: '8px 0 0' },
+        text: '勾选后首页会显示「宿舍管理」，可进入查看每月水电费公示并提交支付。'
+      }));
+      var dormSave = U.el('button', { class: 'btn btn-primary btn-block', type: 'button', text: '保存住宿信息', style: { marginTop: '14px' } });
+      dormSave.addEventListener('click', function () {
+        UI.btnLoading(dormSave, true, '保存中…');
+        api.saveMyProfile({ dorm: dormCheck.checked ? 1 : 0 }).then(function (res) {
+          api.invalidate('staff.me:');
+          UI.btnLoading(dormSave, false);
+          s.dorm = dormCheck.checked ? 1 : 0;
+          UI.toast(dormCheck.checked ? '已登记住宿，首页已增加「宿舍管理」' : '已取消住宿登记', 'success');
+          if (res && res.staff) s.dorm = res.staff.dorm;
+        }).catch(function (e) {
+          UI.btnLoading(dormSave, false);
+          UI.toast(e.message, 'error');
+        });
+      });
+      db.appendChild(dormSave);
+      dormCard.appendChild(db);
+      main.appendChild(dormCard);
 
       /* 外观：与顶栏主题按钮共用同一份状态（跟随系统 / 浅色 / 深色） */
       var appearanceCard = U.el('div', { class: 'card' });

@@ -164,6 +164,8 @@
       var page = document.body.dataset.page || '';
       if (page !== 'admin-login' && !/^admin-/.test(page)) {
         document.body.classList.add('staff-theme');
+        /* 员工端只走手机端 UI：桌面浏览器也锁定移动布局；收银端 cashier-* 保持原样 */
+        if (!/^cashier-/.test(page)) document.body.classList.add('staff-mobile');
       }
     } catch (e) {
       console.error(e);
@@ -187,9 +189,45 @@
       return;
     }
 
+    /* 员工端页面间跳转时复用 20 秒内的启动数据：先渲染，再后台静默校验会话 */
+    var bootTtl = 20000;
+    var cachedBoot = (window.U && U.cache) ? U.cache.read('boot', bootTtl) : { hit: false };
+    if (cachedBoot.hit && cachedBoot.value && cachedBoot.value.session && cachedBoot.value.session.role === 'staff') {
+      var cachedData = cachedBoot.value;
+      try {
+        Store.bootstrap(cachedData);
+        Auth.setSession(cachedData.session);
+        boot();
+      } catch (e) {
+        console.error(e);
+        showBootError(e);
+        return;
+      }
+      task.then(function (data) {
+        if (!data || !data.session || data.session.role !== 'staff') {
+          U.cache.del('boot');
+          if (!data || !data.session) location.replace('login.html');
+          else location.reload();
+          return;
+        }
+        if (String(data.session.accountId) !== String(cachedData.session.accountId)) {
+          U.cache.del('boot');
+          location.reload();
+          return;
+        }
+        Store.bootstrap(data);
+        Auth.setSession(data.session);
+        U.cache.set('boot', data);
+      }).catch(function () { /* 后台校验失败时保留已渲染页面，不打断使用 */ });
+      return;
+    }
+
     task.then(function (data) {
       Store.bootstrap(data);
       Auth.setSession(data.session);
+      if (data && data.session && data.session.role === 'staff' && window.U && U.cache) {
+        U.cache.set('boot', data);
+      }
       boot();
     }).catch(function (e) {
       console.error(e);

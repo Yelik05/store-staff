@@ -51,13 +51,7 @@
   function bestTextOf(expiry, m) {
     if (!expiry || isNaN(expiry.getTime())) return '';
     if (m.expiryMode !== 'closing') return cnDate(expiry) + ' ' + hhmm(expiry);
-    var date = cnDate(expiry);
-    var time = hhmm(expiry);
-    if (m.displayFormat === 'time') return date + ' ' + time;
-    if (m.displayFormat === 'custom' && m.customFormat) {
-      return m.customFormat.replace(/\{date\}/g, date).replace(/\{time\}/g, time).replace(/\{closing\}/g, '打烊');
-    }
-    return date + ' 打烊';
+    return cnDate(expiry) + ' 打烊';
   }
 
   function qrMock() {
@@ -82,6 +76,10 @@
           U.el('span', { class: 'store-pill', html: UI.icon('store', 15) + '<span class="store-pill-name">门店收银端</span>' })
         ]),
         U.el('div', { class: 'topbar-actions' }, [
+          U.el('a', {
+            class: 'btn btn-ghost btn-sm', href: 'cashier-orders.html',
+            html: UI.icon('clipboard', 15) + '<span>门店订单</span>'
+          }),
           U.el('button', {
             class: 'icon-btn theme-toggle-btn', type: 'button', 'data-theme-toggle': '', 'aria-label': '外观：跟随系统',
             title: '外观：跟随系统 (点击切换)',
@@ -103,7 +101,7 @@
     main.appendChild(content);
     var state = {
       loading: true, error: '', tab: 'manage', search: '',
-      materials: [], records: [], recordsLoading: false, recordsError: '',
+      materials: [], categories: [], records: [], recordsLoading: false, recordsError: '',
       catId: '', selectedId: '', closeTime: '23:00', enabled: true
     };
 
@@ -130,7 +128,7 @@
 
     var searchInput = U.el('input', {
       class: 'input ep-search', type: 'search',
-      placeholder: '搜索物料名称或编号', value: state.search
+      placeholder: '搜索物料名称或二维码名称', value: state.search
     });
     searchInput.addEventListener('input', function () {
       state.search = searchInput.value.trim();
@@ -142,6 +140,12 @@
     var body = U.el('div', { class: 'ep-body', style: { marginTop: '10px' } });
     content.appendChild(body);
 
+    var groupEls = {};
+    var catButtons = {};
+    var spyHandler = null;
+    var spyTimer = null;
+    var spyLockUntil = 0;
+
     load();
 
     function load() {
@@ -149,6 +153,7 @@
       api.publicExpiryPrintData().then(function (res) {
         state.enabled = !!(res && res.enabled);
         state.materials = ((res && res.materials) || []).slice();
+        state.categories = ((res && res.categories) || []).slice();
         state.closeTime = (res && res.closeTime) || '23:00';
         state.loading = false;
         ensureSelection();
@@ -179,6 +184,7 @@
       if (!kw) return state.materials.slice();
       return state.materials.filter(function (m) {
         return String(m.name || '').toLowerCase().indexOf(kw) >= 0
+          || String(m.qrName || '').toLowerCase().indexOf(kw) >= 0
           || String(m.id || '').toLowerCase().indexOf(kw) >= 0;
       });
     }
@@ -187,22 +193,37 @@
       var kw = state.search.toLowerCase();
       if (!kw) return state.records.slice();
       return state.records.filter(function (r) {
-        return String(r.materialName || '').toLowerCase().indexOf(kw) >= 0;
+        return String(r.materialName || '').toLowerCase().indexOf(kw) >= 0
+          || String(r.qrName || '').toLowerCase().indexOf(kw) >= 0;
       });
     }
 
+    function categoryNamesOf(m) {
+      var names = m.categoryNames && m.categoryNames.length ? m.categoryNames : [m.categoryName || '未分类'];
+      return names.length ? names : ['未分类'];
+    }
+
+    /* 分类排序：置顶分类优先，其次按后台排序，未知分类追加在后 */
     function categoriesOf(list) {
       var seen = {};
       var cats = [];
       list.forEach(function (m) {
-        var name = m.categoryName || '未分类';
-        if (!seen[name]) { seen[name] = true; cats.push(name); }
+        categoryNamesOf(m).forEach(function (name) {
+          if (!seen[name]) { seen[name] = true; cats.push(name); }
+        });
+      });
+      var rank = {};
+      state.categories.forEach(function (c, i) { rank[c.name] = i; });
+      cats.sort(function (a, b) {
+        var ra = rank[a] === undefined ? 99999 : rank[a];
+        var rb = rank[b] === undefined ? 99999 : rank[b];
+        return ra - rb;
       });
       return cats;
     }
 
     function materialsOf(catName) {
-      return matchedMaterials().filter(function (m) { return (m.categoryName || '未分类') === catName; });
+      return matchedMaterials().filter(function (m) { return categoryNamesOf(m).indexOf(catName) >= 0; });
     }
 
     function ensureSelection() {
@@ -215,6 +236,10 @@
     }
 
     function renderBody() {
+      if (spyHandler) { window.removeEventListener('scroll', spyHandler); spyHandler = null; }
+      if (spyTimer) { cancelAnimationFrame(spyTimer); spyTimer = null; }
+      groupEls = {};
+      catButtons = {};
       body.innerHTML = '';
       if (state.tab === 'records') { renderRecords(); return; }
       if (state.loading) {
@@ -261,6 +286,46 @@
       return card;
     }
 
+    function setActiveCat(name) {
+      state.catId = name;
+      Object.keys(catButtons).forEach(function (n) {
+        catButtons[n].classList.toggle('active', n === name);
+      });
+      var btn = catButtons[name];
+      if (!btn || !btn.parentNode) return;
+      var aside = btn.parentNode;
+      var br = btn.getBoundingClientRect();
+      var ar = aside.getBoundingClientRect();
+      if (br.top < ar.top) aside.scrollTop += br.top - ar.top - 6;
+      else if (br.bottom > ar.bottom) aside.scrollTop += br.bottom - ar.bottom + 6;
+    }
+
+    function scrollToCat(name) {
+      var el = groupEls[name];
+      if (!el) return;
+      spyLockUntil = Date.now() + 700;
+      setActiveCat(name);
+      var top = el.getBoundingClientRect().top + window.pageYOffset - 10;
+      try { window.scrollTo({ top: top, behavior: 'smooth' }); }
+      catch (e) { window.scrollTo(0, top); }
+    }
+
+    /* 滚动右侧列表时，按分组位置自动高亮左侧分类 */
+    function updateActiveByScroll() {
+      if (Date.now() < spyLockUntil) return;
+      var names = Object.keys(groupEls);
+      if (!names.length) return;
+      var current = names[0];
+      for (var i = 0; i < names.length; i++) {
+        if (groupEls[names[i]].getBoundingClientRect().top - 24 <= 0) current = names[i];
+        else break;
+      }
+      if (window.innerHeight + window.pageYOffset >= document.documentElement.scrollHeight - 4) {
+        current = names[names.length - 1];
+      }
+      if (current !== state.catId) setActiveCat(current);
+    }
+
     function renderManage() {
       ensureSelection();
       var cats = categoriesOf(matchedMaterials());
@@ -270,27 +335,34 @@
       }
       var aside = U.el('aside', { class: 'ep-cats' });
       cats.forEach(function (name) {
-        aside.appendChild(U.el('button', {
+        var btn = U.el('button', {
           class: 'ep-cat' + (name === state.catId ? ' active' : ''),
           type: 'button', text: name,
-          onclick: function () {
-            state.catId = name;
-            state.selectedId = '';
-            ensureSelection();
-            renderBody();
-          }
-        }));
+          onclick: function () { scrollToCat(name); }
+        });
+        catButtons[name] = btn;
+        aside.appendChild(btn);
       });
 
       var pane = U.el('section', { class: 'ep-main' });
-      var list = materialsOf(state.catId);
-      if (!list.length) {
-        pane.appendChild(U.el('div', { class: 'ep-end', text: '该分类暂无物料' }));
-      } else {
-        list.forEach(function (m) { pane.appendChild(materialCard(m)); });
-        pane.appendChild(U.el('div', { class: 'ep-end', text: '已经到底了' }));
-      }
+      cats.forEach(function (name) {
+        var group = U.el('div', { class: 'ep-group' });
+        materialsOf(name).forEach(function (m) { group.appendChild(materialCard(m)); });
+        pane.appendChild(group);
+        groupEls[name] = group;
+      });
+      pane.appendChild(U.el('div', { class: 'ep-end', text: '已经到底了' }));
       body.appendChild(U.el('div', { class: 'ep-layout' }, [aside, pane]));
+
+      spyHandler = function () {
+        if (spyTimer) return;
+        spyTimer = requestAnimationFrame(function () {
+          spyTimer = null;
+          updateActiveByScroll();
+        });
+      };
+      window.addEventListener('scroll', spyHandler, { passive: true });
+      updateActiveByScroll();
     }
 
     function renderRecords() {
@@ -320,7 +392,7 @@
         ]);
         body.appendChild(U.el('div', { class: 'ep-record' }, [
           U.el('div', { class: 'ep-record-main' }, [
-            U.el('div', { class: 'ep-material-name', text: r.materialName + (r.status ? '-' + r.status : '') }),
+            U.el('div', { class: 'ep-material-name', text: r.materialName }),
             U.el('div', { class: 'ep-material-sub', text: '打印 ' + isoText(r.printedAt) + ' · 味道最佳 ' + (r.bestText || isoText(r.expiryAt)) }),
             U.el('div', { class: 'ep-material-sub', text: (r.categoryName || '未分类') + ' · ' + (r.storage || '—') + ' · ' + r.copies + ' 份 · ' + (r.operator || '—') })
           ]),
@@ -334,6 +406,10 @@
       var mask = U.el('div', { class: 'ep-sheet-mask' });
       var sheet = U.el('div', { class: 'ep-sheet' });
       sheet.appendChild(U.el('div', { class: 'ep-sheet-title', text: '打印效期' }));
+      sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
+        U.el('span', { text: '二维码名称' }),
+        U.el('strong', { text: String(m.qrName || m.name).replace(/（/g, '(').replace(/）/g, ')') })
+      ]));
 
       var printedAt = new Date();
       var expiry = materialExpiryAt(m, printedAt, state.closeTime);
@@ -342,34 +418,61 @@
       sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
         U.el('span', { text: '打印时间' }), U.el('strong', { text: fmtDateTime(printedAt) + '（当前时间）' })
       ]));
-      sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
-        U.el('span', { text: m.labelType === 'basic' ? '有效期至' : '味道最佳' }),
-        U.el('strong', { class: 'ep-sheet-expiry', text: bestTextOf(expiry, m) || '—' })
-      ]));
-      if (m.labelType !== 'basic') {
+      if (m.labelType !== 'basic' && Number(m.readyHours) > 0) {
         sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
           U.el('span', { text: '可用时间' }),
           U.el('strong', { class: 'ep-sheet-expiry', text: cnDate(ready) + ' ' + hhmm(ready) })
         ]));
       }
+      sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
+        U.el('span', { text: m.labelType === 'basic' ? '有效期至' : '味道最佳' }),
+        U.el('strong', { class: 'ep-sheet-expiry', text: bestTextOf(expiry, m) || '—' })
+      ]));
 
       var opts = U.el('div', { class: 'ep-copies' });
+      var customInput = U.el('input', { class: 'input mono', type: 'number', min: '1', max: '10', value: String(chosen), style: { width: '72px', textAlign: 'center' } });
+      function updateChecks() {
+        U.$$('.ep-copy', opts).forEach(function (x) {
+          var n = Number(x.dataset.copies);
+          var on = n > 0 ? n === chosen : chosen > 3;
+          x.classList.toggle('active', on);
+          x.querySelector('.ep-copy-check').innerHTML = on ? UI.icon('check', 16) : '';
+        });
+      }
+      function choose(n) {
+        chosen = Math.max(1, Math.min(10, parseInt(n, 10) || 1));
+        if (String(customInput.value) !== String(chosen)) customInput.value = String(chosen);
+        updateChecks();
+      }
       [1, 2, 3].forEach(function (n) {
         var row = U.el('div', { class: 'ep-copy' + (n === chosen ? ' active' : ''), dataset: { copies: String(n) } }, [
           U.el('span', { text: n + '份' }),
           U.el('span', { class: 'ep-copy-check', html: n === chosen ? UI.icon('check', 16) : '' })
         ]);
-        row.addEventListener('click', function () {
-          chosen = n;
-          U.$$('.ep-copy', opts).forEach(function (x) {
-            var on = Number(x.dataset.copies) === chosen;
-            x.classList.toggle('active', on);
-            x.querySelector('.ep-copy-check').innerHTML = on ? UI.icon('check', 16) : '';
-          });
-        });
+        row.addEventListener('click', function () { choose(n); });
         opts.appendChild(row);
       });
-      sheet.appendChild(opts);
+      var customRow = U.el('div', { class: 'ep-copy ep-copy-custom', dataset: { copies: '' } }, [
+        U.el('span', { text: '其他数量' }),
+        U.el('div', { class: 'flex gap-8', style: { alignItems: 'center' } }, [
+          customInput, U.el('span', { class: 'small muted', text: '份（1-10）' })
+        ]),
+        U.el('span', { class: 'ep-copy-check', html: '' })
+      ]);
+      customInput.addEventListener('input', function () {
+        var n = parseInt(customInput.value, 10);
+        if (n >= 1 && n <= 10) choose(n);
+      });
+      customRow.addEventListener('click', function (e) {
+        if (e.target === customInput) return;
+        customInput.focus();
+      });
+      opts.appendChild(customRow);
+      sheet.appendChild(U.el('div', { class: 'ep-copies-card' }, [
+        U.el('div', { class: 'ep-copies-title', text: '打印数量' }),
+        opts
+      ]));
+      updateChecks();
 
       var ok = U.el('button', { class: 'btn btn-primary ep-sheet-ok', type: 'button', text: '确定' });
       ok.addEventListener('click', function () { close(); printMaterial(m, chosen); });
@@ -392,10 +495,14 @@
       var sheet = U.el('div', { class: 'ep-sheet' });
       sheet.appendChild(U.el('div', { class: 'ep-sheet-title', text: '补打效期' }));
       sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
-        U.el('span', { text: '物料' }), U.el('strong', { text: r.materialName + (r.status ? '-' + r.status : '') })
+        U.el('span', { text: '物料' }), U.el('strong', { text: r.materialName })
       ]));
       sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
-        U.el('span', { text: '味道最佳' }), U.el('strong', { text: r.bestText || isoText(r.expiryAt) || '—' })
+        U.el('span', { text: '二维码名称' }),
+        U.el('strong', { text: String(r.qrName || r.materialName).replace(/（/g, '(').replace(/）/g, ')') })
+      ]));
+      sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
+        U.el('span', { text: '打印时间' }), U.el('strong', { text: nowText() + '（当前时间）' })
       ]));
       if (r.readyAt) {
         sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
@@ -403,26 +510,53 @@
         ]));
       }
       sheet.appendChild(U.el('div', { class: 'ep-sheet-row' }, [
-        U.el('span', { text: '打印时间' }), U.el('strong', { text: nowText() + '（当前时间）' })
+        U.el('span', { text: '味道最佳' }), U.el('strong', { text: r.bestText || isoText(r.expiryAt) || '—' })
       ]));
 
       var opts = U.el('div', { class: 'ep-copies' });
+      var customInput = U.el('input', { class: 'input mono', type: 'number', min: '1', max: '10', value: String(chosen), style: { width: '72px', textAlign: 'center' } });
+      function updateChecks() {
+        U.$$('.ep-copy', opts).forEach(function (x) {
+          var n = Number(x.dataset.copies);
+          var on = n > 0 ? n === chosen : chosen > 3;
+          x.classList.toggle('active', on);
+          x.querySelector('.ep-copy-check').innerHTML = on ? UI.icon('check', 16) : '';
+        });
+      }
+      function choose(n) {
+        chosen = Math.max(1, Math.min(10, parseInt(n, 10) || 1));
+        if (String(customInput.value) !== String(chosen)) customInput.value = String(chosen);
+        updateChecks();
+      }
       [1, 2, 3].forEach(function (n) {
         var row = U.el('div', { class: 'ep-copy' + (n === chosen ? ' active' : ''), dataset: { copies: String(n) } }, [
           U.el('span', { text: n + '份' }),
           U.el('span', { class: 'ep-copy-check', html: n === chosen ? UI.icon('check', 16) : '' })
         ]);
-        row.addEventListener('click', function () {
-          chosen = n;
-          U.$$('.ep-copy', opts).forEach(function (x) {
-            var on = Number(x.dataset.copies) === chosen;
-            x.classList.toggle('active', on);
-            x.querySelector('.ep-copy-check').innerHTML = on ? UI.icon('check', 16) : '';
-          });
-        });
+        row.addEventListener('click', function () { choose(n); });
         opts.appendChild(row);
       });
-      sheet.appendChild(opts);
+      var customRow = U.el('div', { class: 'ep-copy ep-copy-custom', dataset: { copies: '' } }, [
+        U.el('span', { text: '其他数量' }),
+        U.el('div', { class: 'flex gap-8', style: { alignItems: 'center' } }, [
+          customInput, U.el('span', { class: 'small muted', text: '份（1-10）' })
+        ]),
+        U.el('span', { class: 'ep-copy-check', html: '' })
+      ]);
+      customInput.addEventListener('input', function () {
+        var n = parseInt(customInput.value, 10);
+        if (n >= 1 && n <= 10) choose(n);
+      });
+      customRow.addEventListener('click', function (e) {
+        if (e.target === customInput) return;
+        customInput.focus();
+      });
+      opts.appendChild(customRow);
+      sheet.appendChild(U.el('div', { class: 'ep-copies-card' }, [
+        U.el('div', { class: 'ep-copies-title', text: '打印数量' }),
+        opts
+      ]));
+      updateChecks();
 
       var ok = U.el('button', { class: 'btn btn-primary ep-sheet-ok', type: 'button', text: '补打' });
       ok.addEventListener('click', function () { close(); reprint(r, chosen); });
@@ -462,7 +596,7 @@
       } else {
         var role = { marinate: '腌制完成', thaw: '解冻时间', thaw_water: '解冻出水', sauce: '开封时间' }[r.labelType] || '打印时间';
         rows = [
-          { text: r.materialName + (r.status ? '-' + r.status : ''), size: '14px', bold: true },
+          { text: r.materialName, size: '14px', bold: true },
           { text: role + '：' + isoText(r.printedAt), size: '11px' },
           { text: '可用时间：' + (r.readyAt ? isoText(r.readyAt) : '—'), size: '11px' },
           { text: '味道最佳：' + (r.bestText || isoText(r.expiryAt)), size: '11px' }

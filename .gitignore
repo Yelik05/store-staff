@@ -1,8 +1,19 @@
-# 忽略真实配置与敏感文件
+# 忽略真实配置与敏感文件（install.php / 后台生成的配置）
 config.php
+config.order-sync.php
+config.hr-sync.php
+config.customer-query.php
 .env
 *.log
+*.bak
 uploads/
+
+# 交付物、压缩包与缓存
+deliverables/
+*.zip
+.cache/
+__pycache__/
+*.pyc
 
 # 构建产物与缓存
 build/

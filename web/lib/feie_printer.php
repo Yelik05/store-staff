@@ -141,20 +141,22 @@ function feie_build_basic_label($cfg, $data)
     return $out;
 }
 
-/* 时效标签：品名-状态、起始时间、可用时间、味道最佳、二维码居中 */
+/* 时效标签：品名、起始时间、可用时间（0 小时不显示）、味道最佳、二维码居中 */
 function feie_build_period_label($cfg, $data)
 {
     list($w, $h, $out) = feie_label_head($cfg);
     $type = isset($data['labelType']) ? $data['labelType'] : 'marinate';
     $best = isset($data['bestText']) && $data['bestText'] !== '' ? $data['bestText'] : $data['dueAt'];
-    $display = $data['name'];
-    if (isset($data['status']) && $data['status'] !== '') $display .= '-' . $data['status'];
     $nameChars = $w >= 50 ? 26 : 21;
     $rowChars = $w >= 50 ? 30 : 24;
-    $out .= feie_label_line(8, 6, feie_cut_text($display, $nameChars), 14);
+    $out .= feie_label_line(8, 6, feie_cut_text($data['name'], $nameChars), 14);
     $out .= feie_label_line(8, 38, feie_cut_text(feie_start_label($type) . '：' . feie_short_dt(isset($data['printedAt']) ? $data['printedAt'] : ''), $rowChars), 12);
-    $out .= feie_label_line(8, 64, feie_cut_text('可用时间：' . feie_short_dt(isset($data['readyAt']) ? $data['readyAt'] : ''), $rowChars), 12);
-    $out .= feie_label_line(8, 90, feie_cut_text('味道最佳：' . $best, $rowChars), 12);
+    $hasReady = isset($data['readyAt']) && $data['readyAt'] !== '';
+    if ($hasReady) {
+        $out .= feie_label_line(8, 64, feie_cut_text('可用时间：' . feie_short_dt($data['readyAt']), $rowChars), 12);
+    }
+    $bestY = $hasReady ? 90 : 64;
+    $out .= feie_label_line(8, $bestY, feie_cut_text('味道最佳：' . $best, $rowChars), 12);
     $out .= feie_label_qr($data, 120, 145, 3);
     return $out;
 }
@@ -165,13 +167,11 @@ function feie_build_ticket_content($cfg, $data)
     $type = isset($data['labelType']) ? $data['labelType'] : 'basic';
     $best = isset($data['bestText']) && $data['bestText'] !== '' ? $data['bestText'] : '—';
     if ($type !== 'basic') {
-        $display = $data['name'];
-        if (isset($data['status']) && $data['status'] !== '') $display .= '-' . $data['status'];
         $lines = array(
             '<C>效期标签</C>',
-            '货品：' . $display,
+            '货品：' . $data['name'],
             feie_start_label($type) . '：' . feie_short_dt(isset($data['printedAt']) ? $data['printedAt'] : ''),
-            '可用时间：' . feie_short_dt(isset($data['readyAt']) ? $data['readyAt'] : ''),
+            (isset($data['readyAt']) && $data['readyAt'] !== '' ? '可用时间：' . feie_short_dt($data['readyAt']) : ''),
             '味道最佳：' . $best,
             '门店：' . $data['storeName']
         );

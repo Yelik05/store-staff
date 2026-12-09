@@ -7,24 +7,30 @@
   window.Pages['account'] = function () {
     var ses = Auth.current();
     var main = Layout.staffShell({ title: '我的', active: 'account' }, UI.skeleton(2));
+    var scope = String(ses.accountId || ses.staffId || '');
+    var staffId = String(ses.staffId || '');
 
-    api.getMe().then(function (staff) {
-      return api.certList(staff.id).catch(function () { return { list: [] }; }).then(function (res) {
-        return { staff: staff, certs: (res && res.list) || [] };
-      });
-    }).then(function (data) {
-      var staff = data.staff;
+    /* 个人信息与证书并行请求；两者都是只读数据，加 60 秒短缓存 */
+    Promise.all([
+      api.cached('staff.me:' + scope, 60000, api.getMe),
+      staffId
+        ? api.cached('cert.list:' + scope + ':' + staffId, 60000, function () { return api.certList(staffId); })
+          .catch(function () { return { list: [] }; })
+        : Promise.resolve({ list: [] })
+    ]).then(function (r) {
+      var staff = r[0];
+      var certs = (r[1] && r[1].list) || [];
       var info = api.expiryInfo(staff);
       Layout.updateHero({
         subtitle: UI.displayName(staff.name, staff.nickname),
         stats: [
           { value: hireDays(staff.hireDate), label: '入职天数' },
-          { value: data.certs.length, label: '证书' },
+          { value: certs.length, label: '证书' },
           { value: info.health.state === 'none' ? '—' : Math.max(0, info.health.days), label: '健康证剩余' }
         ]
       });
       main.innerHTML = '';
-      main.appendChild(render(staff, data.certs, info));
+      main.appendChild(render(staff, certs, info));
     }).catch(function (e) {
       main.innerHTML = '';
       main.appendChild(UI.errorState({ message: e.message, onRetry: function () { location.reload(); } }));
@@ -65,6 +71,7 @@
       var acts = U.el('div', { class: 'flex gap-8', style: { marginTop: '14px', flexWrap: 'wrap' } });
       acts.appendChild(U.el('a', { class: 'btn btn-primary btn-sm', href: 'profile-edit.html', text: '编辑资料' }));
       acts.appendChild(U.el('a', { class: 'btn btn-ghost btn-sm', href: 'certificates.html', text: '我的证书' }));
+      acts.appendChild(U.el('a', { class: 'btn btn-ghost btn-sm', href: 'features.html', text: '全部功能' }));
       body.appendChild(acts);
       card.appendChild(body);
       wrap.appendChild(card);
@@ -136,6 +143,7 @@
         U.el('span', { class: 'info-label', text: '现居住地址' }),
         addr
       ]));
+      rb.appendChild(row('住宿', staff.dorm ? '住宿舍' : '不住宿舍'));
       rb.appendChild(row('紧急联系人', staff.emergency || '—'));
       realCard.appendChild(rb);
       wrap.appendChild(realCard);

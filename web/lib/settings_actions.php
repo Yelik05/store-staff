@@ -102,6 +102,19 @@ function api_settings_get($in)
     if ((!$acc || $acc['role'] !== 'superadmin') && isset($settings['feiePrinter'])) {
         $settings['feiePrinter']['ukey'] = '';
     }
+    /* 飞书推送 Webhook 属于敏感凭证：非超管不下发 */
+    if ((!$acc || $acc['role'] !== 'superadmin') && isset($settings['feishuPush']['types']) && is_array($settings['feishuPush']['types'])) {
+        foreach ($settings['feishuPush']['types'] as $k => $v) {
+            if (is_array($v)) $settings['feishuPush']['types'][$k]['webhookUrl'] = '';
+        }
+    } elseif ($acc && $acc['role'] === 'superadmin' && function_exists('feishu_push_effective')) {
+        /* 超管看到的是生效配置：含旧版飞书 Webhook 与运营通群提醒的自动映射值 */
+        $settings['feishuPush'] = feishu_push_effective();
+    }
+    /* 播报设置仅超管可见：普通管理员读取设置时不下发 */
+    if (!$acc || $acc['role'] !== 'superadmin') {
+        unset($settings['broadcast']);
+    }
     return $settings;
 }
 
@@ -110,6 +123,7 @@ function api_settings_save($in)
     require_super();
     $settings = settings_data();
     $patch = isset($in['patch']) && is_array($in['patch']) ? $in['patch'] : $in;
+    $saveWarnings = array();
 
     if (isset($patch['restRules']) && is_array($patch['restRules'])) {
         $rules = $settings['restRules'];
@@ -140,6 +154,28 @@ function api_settings_save($in)
             $patch['feishuWebhook'],
             isset($settings['feishuWebhook']) ? $settings['feishuWebhook'] : array()
         );
+    }
+    if (isset($patch['feishuPush']) && is_array($patch['feishuPush'])) {
+        $pushWarnings = array();
+        $settings['feishuPush'] = feishu_push_from_input(
+            $patch['feishuPush'],
+            isset($settings['feishuPush']) ? $settings['feishuPush'] : array(),
+            $pushWarnings
+        );
+        $saveWarnings = array_merge($saveWarnings, $pushWarnings);
+        $legacy = feishu_webhook_normalize(isset($settings['feishuWebhook']) ? $settings['feishuWebhook'] : array());
+        $any = false;
+        $firstUrl = '';
+        foreach (feishu_push_type_defs() as $k => $def) {
+            $c = $settings['feishuPush']['types'][$k];
+            $legacy['events'][$k] = !empty($c['enabled']);
+            $legacy['templates'][$k] = (string)$c['template'];
+            if (!empty($c['enabled'])) $any = true;
+            if ($firstUrl === '' && $c['webhookUrl'] !== '') $firstUrl = $c['webhookUrl'];
+        }
+        $legacy['enabled'] = $any;
+        if ($firstUrl !== '') $legacy['url'] = $firstUrl;
+        $settings['feishuWebhook'] = $legacy;
     }
     if (isset($patch['personalWebhook']) && is_array($patch['personalWebhook'])) {
         $settings['personalWebhook'] = personal_webhook_from_input(
@@ -196,7 +232,7 @@ function api_settings_save($in)
 
     save_settings_data($settings);
     audit_log('保存系统设置', '系统设置', implode('、', array_keys($patch)));
-    return array('ok' => true);
+    return array('ok' => true, 'warnings' => $saveWarnings);
 }
 
 function api_backup_export($in)

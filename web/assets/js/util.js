@@ -44,6 +44,72 @@
     };
   };
 
+  /* 首屏渲染后再执行非关键任务：优先空闲回调，兜底下一帧/短延时 */
+  U.defer = function (fn) {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(function () { fn(); }, { timeout: 900 });
+      return;
+    }
+    setTimeout(fn, 30);
+  };
+
+  /* 轻量短缓存：内存 + sessionStorage（按标签页隔离），只存可 JSON 序列化的只读数据 */
+  U.cache = (function () {
+    var PREFIX = 'ts_cache_';
+    var mem = {};
+
+    function readStore(key) {
+      try { return sessionStorage.getItem(PREFIX + key); } catch (e) { return null; }
+    }
+    function writeStore(key, raw) {
+      try { sessionStorage.setItem(PREFIX + key, raw); } catch (e) { /* 容量/隐私模式忽略 */ }
+    }
+    function removeStore(key) {
+      try { sessionStorage.removeItem(PREFIX + key); } catch (e) { /* ignore */ }
+    }
+
+    return {
+      /* 返回 { hit, value }；ttl 单位毫秒 */
+      read: function (key, ttl) {
+        var now = Date.now();
+        var entry = mem[key];
+        if (entry && now - entry.t < ttl) return { hit: true, value: entry.v };
+        var raw = readStore(key);
+        if (!raw) return { hit: false };
+        try {
+          var parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed.t !== 'number' || now - parsed.t >= ttl) {
+            removeStore(key);
+            return { hit: false };
+          }
+          mem[key] = parsed;
+          return { hit: true, value: parsed.v };
+        } catch (e) {
+          removeStore(key);
+          return { hit: false };
+        }
+      },
+      set: function (key, value) {
+        var entry = { t: Date.now(), v: value };
+        mem[key] = entry;
+        try { writeStore(key, JSON.stringify(entry)); } catch (e) { /* ignore */ }
+      },
+      del: function (key) { delete mem[key]; removeStore(key); },
+      /* 按前缀批量失效（如：保存后清理 inventory 相关缓存） */
+      invalidate: function (prefix) {
+        Object.keys(mem).forEach(function (k) {
+          if (k.indexOf(prefix) === 0) delete mem[k];
+        });
+        try {
+          for (var i = sessionStorage.length - 1; i >= 0; i--) {
+            var k = sessionStorage.key(i);
+            if (k && k.indexOf(PREFIX + prefix) === 0) sessionStorage.removeItem(k);
+          }
+        } catch (e) { /* ignore */ }
+      }
+    };
+  })();
+
   U.uid = function (prefix) {
     var s = (prefix || 'ID') + '-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
     return s;

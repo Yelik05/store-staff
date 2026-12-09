@@ -11,7 +11,7 @@
     var ses = Auth.current();
     var cached = Store.getStaff(ses.staffId) || {};
     var main = Layout.staffShell({
-      title: '今日当班',
+      title: '今日进度',
       active: 'profile',
       subtitle: UI.displayName(cached.name || ses.name, cached.nickname),
       stats: [
@@ -22,7 +22,7 @@
       hideBanner: true
     }, UI.skeleton(3));
 
-    api.getMe().then(function (staff) {
+    api.cached('staff.me:' + cacheScope(), 30000, api.getMe).then(function (staff) {
       return Promise.all([loadSalaryCard(), loadTaskCard(), loadScoreCard(), loadDueToday(), loadHealthSoon()]).then(function (r) {
         return { staff: staff, salary: r[0], task: r[1], score: r[2], due: r[3], health: r[4] };
       });
@@ -38,33 +38,45 @@
       });
       main.innerHTML = '';
       main.appendChild(render(data.staff, data.salary, data.task, data.due, data.health));
-      maybeShowUnread();
+      U.defer(maybeShowUnread);
     }).catch(function (e) {
       main.innerHTML = '';
       main.appendChild(UI.errorState({ message: e.message, onRetry: function () { location.reload(); } }));
     });
 
+    function cacheScope() {
+      var ses = Auth.current() || {};
+      return String(ses.accountId || ses.staffId || '');
+    }
+
     function loadSalaryCard() {
-      return api.getMySalaryMonths().then(function (months) {
-        if (!months || !months.length) return null;
-        var m = months.indexOf(U.curMonth()) >= 0 ? U.curMonth() : months[0];
-        return api.getSalary(m).then(function (sal) {
+      var cur = U.curMonth();
+      var uid = cacheScope();
+      /* 月份列表与当月薪资并行请求；如果当月未发布，再补取最近一个月 */
+      return Promise.all([
+        api.cached('salary.months:' + uid, 60000, api.getMySalaryMonths).catch(function () { return null; }),
+        api.cached('salary.get:' + uid + ':' + cur, 60000, function () { return api.getSalary(cur); }).catch(function () { return null; })
+      ]).then(function (r) {
+        var months = r[0] || [];
+        var currentSal = r[1];
+        if (!months.length) return null;
+        var m = months.indexOf(cur) >= 0 ? cur : months[0];
+        if (m === cur && currentSal) return { salary: currentSal, month: m };
+        return api.cached('salary.get:' + uid + ':' + m, 60000, function () { return api.getSalary(m); }).then(function (sal) {
           return sal ? { salary: sal, month: m } : null;
-        });
-      }).catch(function () { return null; });
+        }).catch(function () { return null; });
+      });
     }
 
     function loadTaskCard() {
-      return api.taskMyList().then(function (res) {
-        return {
-          pending: Math.max(0, Number(res && res.todayPending || 0)),
-          overdue: Math.max(0, Number(res && res.overdueCount || 0))
-        };
+      /* 与底栏角标共用同一份短缓存，避免首页重复请求任务列表 */
+      return Layout.getTaskSummary(20000).then(function (summary) {
+        return { pending: summary.pending, overdue: summary.overdue };
       }).catch(function () { return null; });
     }
 
     function loadScoreCard() {
-      return api.getMyScores().then(function (list) {
+      return api.cached('score.my:' + cacheScope(), 60000, api.getMyScores).then(function (list) {
         if (!list || !list.length) return null;
         var cur = U.curMonth();
         return list.filter(function (x) { return x.month === cur; })[0] || list[list.length - 1] || null;
@@ -72,17 +84,20 @@
     }
 
     function loadDueToday() {
-      return api.expiryDueList({ date: U.today() }).then(function (res) {
+      var day = U.today();
+      return api.cached('expiry.due:' + cacheScope() + ':' + day, 30000, function () {
+        return api.expiryDueList({ date: day });
+      }).then(function (res) {
         return (res && res.list) || [];
       }).catch(function () { return null; });
     }
 
-    /* 临期健康证（30 天内到期）与萌新站未完成名单 */
+    /* 萌新站未完成名单：仅超管需要全店名单；普通员工用 getMe 返回的本人 files 判断 */
     function loadHealthSoon() {
-      return api.foodSafetyHealthList().then(function (res) {
+      if (!(Auth.isSuper && Auth.isSuper())) return Promise.resolve(null);
+      return api.cached('fs.health:' + cacheScope(), 60000, api.foodSafetyHealthList).then(function (res) {
         var list = (res && res.list) || [];
         return {
-          soon: list.filter(function (x) { return x.state === 'soon'; }),
           rookieMissing: list.filter(function (x) { return !x.rookieKey; })
         };
       }).catch(function () { return null; });
@@ -91,11 +106,15 @@
     function render(staff, salary, task, due, health) {
       var wrap = U.el('div');
       var info = api.expiryInfo(staff);
+      var isSuper = !!(Auth.isSuper && Auth.isSuper());
 
       /* 顶部轮播公告：优先展示未读通知，无通知时展示食安提醒 */
       var noticeSlot = U.el('div', { class: 'v10-notice-slot' });
       wrap.appendChild(noticeSlot);
       Layout.mountNoticeBar(noticeSlot);
+
+      /* 分组宫格紧跟在公告模块下方；公告为空时公告槽自动隐藏，不留空白 */
+      appendHomeNav();
 
       if (info.health.state === 'expired') {
         wrap.appendChild(U.el('div', { class: 'alert alert-danger' }, [
@@ -106,9 +125,12 @@
           ])
         ]));
       } else if (info.health.state === 'soon') {
-        wrap.appendChild(U.el('div', { class: 'alert alert-warn' }, [
-          U.el('span', { class: 'alert-icon', html: UI.icon('clock', 17) }),
-          U.el('div', { text: '健康证将于 ' + U.fmtDate(staff.healthCertExpiry) + ' 到期（剩余 ' + info.health.days + ' 天），请及时更新并在「信息修改」重新提交。' })
+        wrap.appendChild(U.el('div', { class: 'alert alert-danger' }, [
+          U.el('span', { class: 'alert-icon', html: UI.icon('alert', 17) }),
+          U.el('div', {}, [
+            U.el('div', { class: 'alert-title', text: '健康证临期提醒：剩余 ' + info.health.days + ' 天' }),
+            U.el('div', { text: '你的健康证将于 ' + U.fmtDate(staff.healthCertExpiry) + ' 到期，请及时更新并在「信息修改」重新提交。' })
+          ])
         ]));
       }
 
@@ -127,46 +149,40 @@
         ]));
       }
 
-      /* 常用入口：红色圆角图标网格，放在内容层顶部 */
-      var entryNav = U.el('nav', { class: 'icon-grid v10-icon-grid', 'aria-label': '常用功能' });
-      var isSuper = !!(Auth.isSuper && Auth.isSuper());
-      var isAssistant = staff.position === '店助';
-      var entries = [
-        { href: 'attendance.html', icon: 'clock', label: '我的考勤' },
-        { href: 'schedule.html', icon: 'calendar', label: '我的日程' },
-        { href: 'reimburse.html', icon: 'money', label: '我的报销' },
-        { href: 'contacts.html', icon: 'users', label: '门店人员' },
-        { href: 'food-safety.html', icon: 'shield', label: '食安档案' },
-        { href: 'expiry.html', icon: 'clock', label: '效期管理' },
-        { href: 'inventory.html', icon: 'clipboard', label: '月底盘点' },
-        { href: 'reviews.html', icon: 'star', label: '差评复盘' },
-        { href: 'scrap.html', icon: 'trash', label: '物料报废' },
-        { href: 'raise-apply.html', icon: 'money', label: '涨薪申请' }
-      ];
-      if (isSuper) {
-        /* 超管：审批集中在后台审批中心，主页不再保留排班、报销、涨薪入口 */
-        entries = [
-          { href: 'approval-center.html', icon: 'check', label: '审批中心' },
-          { href: 'attendance.html', icon: 'clock', label: '我的考勤' },
-          { href: 'contacts.html', icon: 'users', label: '门店人员' },
-          { href: 'food-safety.html', icon: 'shield', label: '食安档案' },
-          { href: 'expiry.html', icon: 'clock', label: '效期管理' },
-          { href: 'inventory.html', icon: 'clipboard', label: '月底盘点' },
-          { href: 'reviews.html', icon: 'star', label: '差评复盘' },
-          { href: 'scrap.html', icon: 'trash', label: '物料报废' }
-        ];
-      } else if (isAssistant) {
-        /* 店助：不显示涨薪申请 */
-        entries = entries.filter(function (x) { return x.href !== 'raise-apply.html'; });
+      /* 常用入口：只保留 6–8 个高频功能；其余统一收进「全部功能」二级页 */
+      function appendHomeNav() {
+        var isManager = isSuper || staff.position === '店长';
+        var isPartTime = !!(staff.employmentType && staff.employmentType !== '全职');
+        var entries = [];
+
+        if (isSuper) entries.push({ href: 'approval-center.html', icon: 'check', label: '审批中心' });
+        entries.push({ href: 'food-safety-inspection.html', icon: 'clipboard', label: '门店巡检' });
+        if (!isPartTime) entries.push({ href: 'expiry.html', icon: 'clock', label: '效期管理' });
+        entries.push({ href: 'orders.html', icon: 'file', label: '门店订单' });
+        entries.push({ href: 'attendance.html', icon: 'clock', label: '我的考勤' });
+        entries.push({ href: 'schedule.html', icon: 'calendar', label: '我的日程' });
+        if (isManager) entries.push({ href: 'contacts.html', icon: 'users', label: '门店人员' });
+        entries.push({ href: 'reviews.html', icon: 'star', label: '差评复盘' });
+        if (!isManager) entries.push({ href: 'reimburse.html', icon: 'money', label: '我的报销' });
+        entries = entries.slice(0, 8);
+
+        var section = U.el('section', { class: 'card tight home-common' });
+        section.appendChild(U.el('div', { class: 'card-head' }, [
+          U.el('div', { class: 'card-title', text: '常用功能' }),
+          U.el('a', { class: 'link small', href: 'features.html', text: '全部功能' })
+        ]));
+        var body = U.el('div', { class: 'card-body tight' });
+        var entryNav = U.el('nav', { class: 'icon-grid v10-icon-grid', 'aria-label': '常用功能' });
+        entries.forEach(function (x) {
+          entryNav.appendChild(U.el('a', { class: 'icon-cell', href: x.href }, [
+            U.el('span', { class: 'icon-tile', html: UI.icon(x.icon, 22) }),
+            U.el('span', { class: 'icon-label', text: x.label })
+          ]));
+        });
+        body.appendChild(entryNav);
+        section.appendChild(body);
+        wrap.appendChild(section);
       }
-      entries.forEach(function (x) {
-        var cell = U.el('a', { class: 'icon-cell', href: x.href }, [
-          U.el('span', { class: 'icon-tile', html: UI.icon(x.icon, 22) }),
-          U.el('span', { class: 'icon-label', text: x.label })
-        ]);
-        entryNav.appendChild(cell);
-      });
-      wrap.appendChild(entryNav);
 
       /* 待办任务与薪资同一行并排 */
       var duo = U.el('div', { class: 'profile-duo v10-duo' });
@@ -217,48 +233,15 @@
 
       wrap.appendChild(duo);
 
-      /* 当天到期产品：导航卡片下方，按到期时间展示，未处理优先 */
+      /* 当天到期产品：待办任务与薪资下方，按到期时间展示，未处理优先 */
       wrap.appendChild(dueTodayCard(due));
 
-      /* 临期健康证提醒：当天到期产品下方 */
-      wrap.appendChild(healthSoonCard(health ? health.soon : null));
-
-      /* 萌新站未完成提醒：临期健康证下方 */
+      /* 萌新站未完成提醒 */
       var rookie = rookieCard(health, staff, isSuper);
       if (rookie) wrap.appendChild(rookie);
 
       wrap.appendChild(U.el('p', { class: 'text-center small muted', text: '如对分数或薪资有疑问，请当面联系店长核对' }));
       return wrap;
-    }
-
-    /* 临期健康证提醒卡片 */
-    function healthSoonCard(list) {
-      var card = U.el('div', { class: 'card' });
-      card.appendChild(cardHead('临期健康证提醒', 'fs-health.html'));
-      var body = U.el('div', { class: 'card-body' });
-      if (list === null) {
-        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无法获取健康证信息' }));
-      } else if (!list.length) {
-        body.appendChild(U.el('p', { class: 'small muted', style: { margin: 0 }, text: '暂无临期健康证' }));
-      } else {
-        var box = U.el('div', { class: 'health-soon-list' });
-        list.slice(0, 4).forEach(function (s) {
-          box.appendChild(U.el('div', { class: 'health-soon-row' }, [
-            U.el('span', { class: 'health-soon-name', text: s.name }),
-            U.el('span', {
-              class: 'health-soon-meta',
-              text: '有效期至 ' + (s.healthCertExpiry || '—') + (s.days !== null && s.days !== undefined ? ' · 剩 ' + s.days + ' 天' : '')
-            })
-          ]));
-        });
-        body.appendChild(box);
-        body.appendChild(U.el('p', {
-          class: 'health-soon-foot',
-          text: list.length > 4 ? '共 ' + list.length + ' 人临期，请及时更新健康证' : '请及时更新临期健康证'
-        }));
-      }
-      card.appendChild(body);
-      return card;
     }
 
     /* 萌新站未完成提醒：超管看全店未完成人数，普通员工看个人状态 */
@@ -349,13 +332,20 @@
       return UI.badge('未处理', 'danger');
     }
 
-    /* 进入主页先弹未读通知：每次进入主页有未读即弹；点条目或「查看」会标记已读，「稍后再读」保持未读 */
+    /* 进入主页只弹未读「公告通知」：系统、任务、私信等类型不弹窗，仅保留小红点/角标；
+       点条目或「查看」会标记已读，「稍后再读」保持未读 */
     var UNREAD_TYPE = { task: '任务', notice: '公告', system: '系统', birthday: '生日', leave: '排休', shift: '排班', reimburse: '报销', salary: '薪资', score: '积分', feedback: '反馈' };
 
     /* 标记单条已读并同步角标/轮播；失败不阻断用户查看详情 */
     function markUnreadRead(m) {
       if (!m || !m.id || typeof api.messageRead !== 'function') return null;
       return api.messageRead(m.id).then(function () {
+        if (Layout.invalidateUnread) {
+          Layout.invalidateUnread('message');
+          Layout.invalidateUnread('notice');
+          api.invalidate('notice.bar:');
+          api.invalidate('unreadList:');
+        }
         if (Layout.refreshMessageUnread) Layout.refreshMessageUnread();
         if (Layout.refreshNoticeUnread) Layout.refreshNoticeUnread();
         if (Layout.refreshBanner) Layout.refreshBanner();
@@ -369,11 +359,12 @@
       if (mark) mark.then(go); else go();
     }
 
-    /* 每次进入主页（点击底栏主页 / 刷新 / 登录落地）有未读即弹；关闭后不立即重弹，下次进入再弹 */
+    /* 每次进入主页（点击底栏主页 / 刷新 / 登录落地）有未读公告即弹；其它消息类型只走角标 */
     function maybeShowUnread() {
       if (!api.messageUnreadList) return;
-      api.messageUnreadList().then(function (res) {
-        var list = (res && res.list) || [];
+      api.cached('unreadList:' + cacheScope(), 15000, api.messageUnreadList).then(function (res) {
+        var all = (res && res.list) || [];
+        var list = all.filter(function (m) { return m && m.type === 'notice'; });
         if (!list.length) return;
         var layer = null;
         var wrap = U.el('div', { class: 'unread-list' });
@@ -390,15 +381,15 @@
           wrap.appendChild(row);
         });
         layer = UI.openModal({
-          title: '未读通知（' + list.length + '）',
-          subtitle: '点「查看」会打开详情并标记为已读；「稍后再读」保留未读提醒',
+          title: '公告通知（' + list.length + '）',
+          subtitle: '仅展示未读公告；点「查看」会打开详情并标记为已读，「稍后再读」保留未读提醒',
           body: wrap,
           footer: [
             { text: '稍后再读', class: 'btn-ghost' },
             {
               text: '查看', class: 'btn-primary', onClick: function () {
                 var first = list.filter(function (m) { return m.link; })[0];
-                if (!first) { location.href = 'messages.html'; return false; }
+                if (!first) { location.href = 'notices.html'; return false; }
                 openUnread(first);
                 return false;
               }

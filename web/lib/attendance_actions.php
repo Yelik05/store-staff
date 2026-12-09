@@ -232,6 +232,11 @@ function api_attendance_my($in)
     $acc = require_login();
     $month = in_str($in, 'month', 7);
     if (!preg_match('/^\d{4}-\d{2}$/', $month)) $month = date('Y-m');
+    /* 优先读取 HR 平台同步的考勤日报；本月无 HR 数据时回退到门店手工导入数据 */
+    if (function_exists('hr_sync_attendance_staff_days')) {
+        $hr = hr_sync_attendance_staff_days((string)$acc['staff_id'], $month);
+        if ($hr !== null) return $hr;
+    }
     $st = db()->prepare('SELECT * FROM attendance_daily WHERE staff_id = ? AND work_date LIKE ? ORDER BY work_date DESC, segment_no ASC');
     $st->execute(array($acc['staff_id'], $month . '-%'));
     $days = array();

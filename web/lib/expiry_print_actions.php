@@ -13,10 +13,18 @@ function expiry_print_material_out($r)
     if (!in_array($format, array('closing', 'time', 'custom'), true)) $format = 'time';
     $labelType = isset($r['label_type']) ? (string)$r['label_type'] : 'basic';
     if (!in_array($labelType, array('basic', 'marinate', 'thaw', 'thaw_water', 'sauce'), true)) $labelType = 'basic';
+    $cats = array();
+    if (isset($r['category_names']) && $r['category_names'] !== '') {
+        $decoded = json_decode($r['category_names'], true);
+        if (is_array($decoded)) $cats = array_values(array_filter($decoded, 'strlen'));
+    }
+    if (!$cats && isset($r['category_name']) && $r['category_name'] !== '') $cats = array($r['category_name']);
     return array(
         'id' => $r['id'],
         'categoryName' => $r['category_name'],
+        'categoryNames' => $cats,
         'name' => $r['name'],
+        'qrName' => isset($r['qr_name']) ? (string)$r['qr_name'] : '',
         'storage' => $r['storage'],
         'status' => isset($r['status']) ? (string)$r['status'] : '',
         'shelfLifeHours' => (int)$r['shelf_life_hours'],
@@ -39,6 +47,7 @@ function expiry_print_record_out($r)
         'id' => $r['id'],
         'materialId' => $r['material_id'],
         'materialName' => $r['material_name'],
+        'qrName' => isset($r['qr_name']) ? $r['qr_name'] : '',
         'categoryName' => $r['category_name'],
         'storage' => $r['storage'],
         'printedAt' => iso($r['printed_at']),
@@ -104,23 +113,27 @@ function expiry_print_due($row, $printedAt)
     return date('Y-m-d H:i:s', $ts + $hours * 3600);
 }
 
-/* 味道最佳文案：打烊类支持「打烊」/具体时刻/自定义写法 */
+/* 味道最佳文案：打烊类固定显示「x年x月x日 打烊」 */
 function expiry_print_best_text($expiryAt, $mode, $format, $custom)
 {
     $ts = strtotime($expiryAt);
     if ($ts === false) return '';
-    $date = date('Y-m-d', $ts);
-    if ($mode !== 'closing') return $date . ' ' . date('H:i', $ts);
-    $time = date('H:i', $ts);
-    if ($format === 'time') return $date . ' ' . $time;
-    if ($format === 'custom' && trim((string)$custom) !== '') {
-        return str_replace(
-            array('{date}', '{time}', '{closing}'),
-            array($date, $time, '打烊'),
-            (string)$custom
+    if ($mode !== 'closing') return date('Y-m-d H:i', $ts);
+    return date('Y年n月j日', $ts) . ' 打烊';
+}
+
+/* 打印页分类信息：名称、是否置顶、排序；供前端按置顶优先排列分类分组 */
+function expiry_print_category_info()
+{
+    $list = array();
+    foreach (db()->query('SELECT name, pinned, sort_order FROM expiry_categories WHERE enabled = 1 ORDER BY pinned DESC, sort_order ASC, name ASC')->fetchAll() as $r) {
+        $list[] = array(
+            'name' => (string)$r['name'],
+            'pinned' => !empty($r['pinned']),
+            'sortOrder' => (int)$r['sort_order']
         );
     }
-    return $date . ' 打烊';
+    return $list;
 }
 
 function api_expiry_print_config($in)
@@ -129,7 +142,7 @@ function api_expiry_print_config($in)
     $st = db()->query('SELECT * FROM expiry_print_materials WHERE enabled = 1 ORDER BY sort_order ASC, category_name ASC, name ASC');
     $materials = array();
     foreach ($st->fetchAll() as $r) $materials[] = expiry_print_material_out($r);
-    return array('materials' => $materials, 'closeTime' => expiry_close_time());
+    return array('materials' => $materials, 'categories' => expiry_print_category_info(), 'closeTime' => expiry_close_time());
 }
 
 function api_expiry_print_records($in)
@@ -158,7 +171,8 @@ function expiry_print_send($fields, $copies, $printedAt, $expiryAt, $acc)
     $id = expiry_print_qr_id();
     /* 与实物标签一致的二维码格式：id:...,boomName:...,expirationTime:...,Name:打印人
      * 明文中文字符串由飞鹅按 GB18030 生成二维码，扫码端按 GBK/GB18030 还原 */
-    $qrName = str_replace(array('（', '）'), array('(', ')'), $fields['name']);
+    $qrName = isset($fields['qrName']) && trim((string)$fields['qrName']) !== '' ? trim((string)$fields['qrName']) : $fields['name'];
+    $qrName = str_replace(array('（', '）'), array('(', ')'), $qrName);
     $operatorName = isset($acc['name']) ? trim((string)$acc['name']) : '';
     $operatorName = str_replace(array(',', ':', '，', '：'), '', $operatorName);
     $qr = 'id:' . $id . ',boomName:' . $qrName . ',expirationTime:' . strtotime($expiryAt);
@@ -187,9 +201,9 @@ function expiry_print_send($fields, $copies, $printedAt, $expiryAt, $acc)
         error_log('feie print failed: ' . $res['error'] . ' · ' . $fields['name']);
         throw new ApiException('打印失败：' . $res['error']);
     }
-    $st = db()->prepare('INSERT INTO expiry_print_records (id, material_id, material_name, category_name, storage, printed_at, expiry_at, copies, operator, expiry_mode, label_type, best_text, status, ready_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    $st = db()->prepare('INSERT INTO expiry_print_records (id, material_id, material_name, qr_name, category_name, storage, printed_at, expiry_at, copies, operator, expiry_mode, label_type, best_text, status, ready_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     $st->execute(array(
-        $id, isset($fields['id']) ? $fields['id'] : '', $fields['name'], $fields['categoryName'], $fields['storage'],
+        $id, isset($fields['id']) ? $fields['id'] : '', $fields['name'], $qrName, $fields['categoryName'], $fields['storage'],
         $printedAt, $expiryAt, $copies, $acc['name'],
         $expiryMode,
         $labelType,
@@ -209,17 +223,18 @@ function expiry_print_do_material($row, $copies, $printedAt, $acc)
     $readyAt = '';
     if ($labelType !== 'basic') {
         $readyHours = max(0, (int)(isset($row['ready_hours']) ? $row['ready_hours'] : 3));
-        $readyAt = date('Y-m-d H:i:s', strtotime($printedAt) + $readyHours * 3600);
+        if ($readyHours > 0) $readyAt = date('Y-m-d H:i:s', strtotime($printedAt) + $readyHours * 3600);
     }
     $bestText = expiry_print_best_text(
         $expiryAt,
         isset($row['expiry_mode']) ? $row['expiry_mode'] : 'hours',
-        isset($row['display_format']) ? $row['display_format'] : 'time',
-        isset($row['custom_format']) ? $row['custom_format'] : ''
+        'time',
+        ''
     );
     $record = expiry_print_send(array(
         'id' => $row['id'],
         'name' => $row['name'],
+        'qrName' => isset($row['qr_name']) ? (string)$row['qr_name'] : '',
         'status' => isset($row['status']) ? $row['status'] : '',
         'categoryName' => $row['category_name'],
         'storage' => $row['storage'],
@@ -249,7 +264,7 @@ function api_public_expiry_print_data($in)
     $stmt = db()->query('SELECT * FROM expiry_print_materials WHERE enabled = 1 ORDER BY category_name, sort_order, id');
     $materials = array();
     foreach ($stmt->fetchAll() as $row) $materials[] = expiry_print_material_out($row);
-    return array('enabled' => true, 'materials' => $materials, 'closeTime' => expiry_close_time());
+    return array('enabled' => true, 'materials' => $materials, 'categories' => expiry_print_category_info(), 'closeTime' => expiry_close_time());
 }
 
 /* 门店收银端打印：打印时间固定为服务器当前时间，操作人记为收银端 */
@@ -275,6 +290,7 @@ function expiry_print_do_reprint($rec, $copies, $printedAt, $acc)
     $record = expiry_print_send(array(
         'id' => $rec['material_id'],
         'name' => $rec['material_name'],
+        'qrName' => isset($rec['qr_name']) ? (string)$rec['qr_name'] : '',
         'status' => isset($rec['status']) ? $rec['status'] : '',
         'categoryName' => $rec['category_name'],
         'storage' => $rec['storage'],
@@ -332,7 +348,25 @@ function api_expiry_print_material_save($in)
     require_super();
     $id = in_str($in, 'id', 32, '');
     $categoryName = trim(in_str($in, 'categoryName', 40, ''));
+    $categoryNames = array();
+    if (isset($in['categoryNames']) && is_array($in['categoryNames'])) {
+        foreach ($in['categoryNames'] as $cn) {
+            $cn = trim((string)$cn);
+            if ($cn !== '' && !in_array($cn, $categoryNames, true)) $categoryNames[] = $cn;
+        }
+    }
+    if (!$categoryNames && $categoryName !== '') $categoryNames = array($categoryName);
+    if (!$categoryNames) throw new ApiException('请选择分类');
+    $plh = implode(',', array_fill(0, count($categoryNames), '?'));
+    $st = db()->prepare('SELECT name FROM expiry_categories WHERE name IN (' . $plh . ')');
+    $st->execute($categoryNames);
+    $validNames = array();
+    foreach ($st->fetchAll() as $row) $validNames[] = $row['name'];
+    if (count($validNames) !== count($categoryNames)) throw new ApiException('分类不存在，请刷新后重试');
+    $categoryName = $categoryNames[0];
+    $categoryNamesJson = json_encode($categoryNames, JSON_UNESCAPED_UNICODE);
     $name = trim(in_str($in, 'name', 100, ''));
+    $qrName = trim(in_str($in, 'qrName', 60, ''));
     $storage = trim(in_str($in, 'storage', 40, ''));
     $sortOrder = isset($in['sortOrder']) ? (int)$in['sortOrder'] : 0;
     $enabled = !isset($in['enabled']) || $in['enabled'] !== false;
@@ -341,10 +375,6 @@ function api_expiry_print_material_save($in)
     if (!in_array($mode, array('hours', 'closing'), true)) $mode = 'hours';
     $labelType = isset($in['labelType']) ? (string)$in['labelType'] : 'basic';
     if (!in_array($labelType, array('basic', 'marinate', 'thaw', 'thaw_water', 'sauce'), true)) $labelType = 'basic';
-    $displayFormat = isset($in['displayFormat']) ? (string)$in['displayFormat'] : 'time';
-    if (!in_array($displayFormat, array('closing', 'time', 'custom'), true)) $displayFormat = 'time';
-    $customFormat = trim(in_str($in, 'customFormat', 60, ''));
-    $status = trim(in_str($in, 'status', 20, ''));
     $hours = isset($in['shelfLifeHours']) ? (int)$in['shelfLifeHours'] : 24;
     $days = isset($in['shelfLifeDays']) ? (int)$in['shelfLifeDays'] : 0;
     $readyHours = isset($in['readyHours']) ? (int)$in['readyHours'] : 3;
@@ -352,6 +382,7 @@ function api_expiry_print_material_save($in)
     if ($categoryName === '') throw new ApiException('请填写分类名称');
     if ($name === '') throw new ApiException('请填写物料名称');
     if (mb_strlen($name) > 40) throw new ApiException('物料名称不能超过 40 个字');
+    if (mb_strlen($qrName) > 60) throw new ApiException('二维码名称不能超过 60 个字');
     if ($mode === 'closing') {
         if ($days < 0 || $days > 365) throw new ApiException('打烊到期天数需在 0 到 365 天之间');
         $hours = 0;
@@ -359,7 +390,6 @@ function api_expiry_print_material_save($in)
         if ($hours < 1 || $hours > 8760) throw new ApiException('效期时长需在 1 小时到 365 天之间');
         $days = 0;
     }
-    if ($displayFormat === 'custom' && $customFormat === '') throw new ApiException('请填写自定义显示写法');
     if ($readyHours < 0 || $readyHours > 72) throw new ApiException('可用时间需在 0 到 72 小时之间');
 
     $st = db()->prepare('SELECT id FROM expiry_print_materials WHERE category_name = ? AND name = ? AND id <> ?');
@@ -369,13 +399,13 @@ function api_expiry_print_material_save($in)
     if ($id !== '') {
         $old = expiry_print_material_row($id);
         if (!$old) throw new ApiException('打印物料不存在', 'NOT_FOUND', 404);
-        $st = db()->prepare('UPDATE expiry_print_materials SET category_name=?, name=?, storage=?, status=?, shelf_life_hours=?, expiry_mode=?, shelf_life_days=?, ready_hours=?, display_format=?, custom_format=?, label_type=?, sort_order=?, enabled=?, updated_at=? WHERE id=?');
-        $st->execute(array($categoryName, $name, $storage, $status, $hours, $mode, $days, $readyHours, $displayFormat, $customFormat, $labelType, $sortOrder, $enabled ? 1 : 0, now_dt(), $id));
+        $st = db()->prepare('UPDATE expiry_print_materials SET category_name=?, category_names=?, name=?, qr_name=?, storage=?, status=?, shelf_life_hours=?, expiry_mode=?, shelf_life_days=?, ready_hours=?, display_format=?, custom_format=?, label_type=?, sort_order=?, enabled=?, updated_at=? WHERE id=?');
+        $st->execute(array($categoryName, $categoryNamesJson, $name, $qrName, $storage, '', $hours, $mode, $days, $readyHours, 'time', '', $labelType, $sortOrder, $enabled ? 1 : 0, now_dt(), $id));
         audit_log('修改打印物料', $name, $categoryName . ' · ' . ($mode === 'closing' ? $days . ' 天后打烊' : $hours . ' 小时'));
     } else {
         $id = expiry_print_uid('pm');
-        $st = db()->prepare('INSERT INTO expiry_print_materials (id, category_name, name, storage, status, shelf_life_hours, expiry_mode, shelf_life_days, ready_hours, display_format, custom_format, label_type, sort_order, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-        $st->execute(array($id, $categoryName, $name, $storage, $status, $hours, $mode, $days, $readyHours, $displayFormat, $customFormat, $labelType, $sortOrder, $enabled ? 1 : 0, now_dt(), now_dt()));
+        $st = db()->prepare('INSERT INTO expiry_print_materials (id, category_name, category_names, name, qr_name, storage, status, shelf_life_hours, expiry_mode, shelf_life_days, ready_hours, display_format, custom_format, label_type, sort_order, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+        $st->execute(array($id, $categoryName, $categoryNamesJson, $name, $qrName, $storage, '', $hours, $mode, $days, $readyHours, 'time', '', $labelType, $sortOrder, $enabled ? 1 : 0, now_dt(), now_dt()));
         audit_log('新增打印物料', $name, $categoryName . ' · ' . ($mode === 'closing' ? $days . ' 天后打烊' : $hours . ' 小时'));
     }
     return array('id' => $id);

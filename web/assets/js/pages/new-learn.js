@@ -157,7 +157,7 @@
         ]));
         return;
       }
-      state.list.forEach(function (p) {
+      UI.renderChunked(listWrap, state.list, function (p) {
         var right = U.el('div', { class: 'nl-head-right' }, [
           U.el('span', { class: 'nl-launch', text: '上市 ' + String(p.launchDate || '').slice(0, 10) })
         ]);
@@ -181,8 +181,8 @@
           card.appendChild(U.el('div', { class: 'nl-info', text: p.info }));
         }
         appendDetail(card, p.detail);
-        listWrap.appendChild(card);
-      });
+        return card;
+      }, { chunk: 10 });
     }
 
     /* 扩展资料兜底：旧数据没有 detail 时按空结构处理，展示层不报错 */

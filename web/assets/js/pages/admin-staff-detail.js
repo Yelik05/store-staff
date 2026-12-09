@@ -191,6 +191,7 @@
       bb.appendChild(idRow);
       bb.appendChild(row('手机号', staff.phone));
       bb.appendChild(row('现居住地址', staff.address, true));
+      bb.appendChild(row('住宿', staff.dorm ? '住宿舍' : '不住宿舍'));
       bb.appendChild(row('应聘岗位', staff.position));
       bb.appendChild(row('用工性质', staff.employmentType));
       bb.appendChild(row('入职日期', U.fmtDate(staff.hireDate)));
@@ -761,6 +762,7 @@
         '</div>' +
         '<div class="field" data-field="idCard"><label class="field-label">身份证号</label><input class="input mono" name="idCard" value="' + U.esc(staff.idCard || '') + '"><div class="hint">修改后同步更新出生日期与性别。</div><div class="error-text"></div></div>' +
         '<div class="field"><label class="field-label">现居住地址</label><input class="input" name="address" value="' + U.esc(staff.address || '') + '"></div>' +
+        '<div class="field"><label class="field-label" style="font-weight:400;display:flex;align-items:center;gap:8px;"><input type="checkbox" name="dorm"' + (staff.dorm ? ' checked' : '') + '> 住宿舍（员工首页显示宿舍水电）</label></div>' +
         '<div class="form-grid two">' +
         '<div class="field"><label class="field-label">岗位</label><select class="select" name="position">' + positions + '</select></div>' +
         '<div class="field"><label class="field-label">用工性质</label><select class="select" name="employmentType">' + types + '</select></div>' +
@@ -829,6 +831,7 @@
                 phone: String(fd.get('phone') || '').trim(),
                 idCard: String(fd.get('idCard') || '').trim(),
                 address: String(fd.get('address') || '').trim(),
+                dorm: fd.get('dorm') ? 1 : 0,
                 position: fd.get('position'),
                 employmentType: fd.get('employmentType'),
                 hireDate: fd.get('hireDate'),

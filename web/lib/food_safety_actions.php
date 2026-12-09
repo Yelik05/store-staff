@@ -167,6 +167,60 @@ function api_food_safety_scrap($in)
     return array('record' => $fresh ? food_safety_out($fresh, $acc) : null);
 }
 
+/* 执照证件：门店营业执照、食品经营许可证，店长上传，员工只读 */
+function food_safety_license_labels()
+{
+    return array('business' => '营业执照', 'permit' => '食品经营许可证');
+}
+
+/* 员工端：读取执照证件公示信息 */
+function api_food_safety_license_get($in)
+{
+    $acc = require_login();
+    $canEdit = ($acc['role'] === 'admin' || $acc['role'] === 'superadmin');
+    $s = settings_data();
+    $saved = (isset($s['licenses']) && is_array($s['licenses'])) ? $s['licenses'] : array();
+    $list = array();
+    foreach (food_safety_license_labels() as $type => $title) {
+        $item = (isset($saved[$type]) && is_array($saved[$type])) ? $saved[$type] : array();
+        $list[] = array(
+            'type' => $type,
+            'title' => $title,
+            'key' => isset($item['key']) ? (string)$item['key'] : '',
+            'updatedAt' => isset($item['updatedAt']) ? iso($item['updatedAt']) : '',
+            'updatedBy' => isset($item['updatedBy']) ? (string)$item['updatedBy'] : ''
+        );
+    }
+    return array('canEdit' => $canEdit, 'list' => $list);
+}
+
+/* 店长：上传 / 更换执照证件 */
+function api_food_safety_license_save($in)
+{
+    $acc = require_admin();
+    $labels = food_safety_license_labels();
+    $type = trim((string)(isset($in['type']) ? $in['type'] : ''));
+    if (!isset($labels[$type])) throw new ApiException('未知的证照类型');
+
+    $key = trim((string)(isset($in['key']) ? $in['key'] : ''));
+    if ($key === '' || strpos($key, '..') !== false || !preg_match('~^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-\.]+)+$~', $key)) {
+        throw new ApiException('请先上传证照文件');
+    }
+    if (strpos($key, 'food-safety/') !== 0) throw new ApiException('证照文件类别不正确，请重新上传');
+    $st = db()->prepare('SELECT file_key FROM files WHERE file_key = ? LIMIT 1');
+    $st->execute(array($key));
+    if (!$st->fetch()) throw new ApiException('证照文件不存在，请重新上传');
+
+    $s = settings_data();
+    $lic = (isset($s['licenses']) && is_array($s['licenses'])) ? $s['licenses'] : array();
+    $lic[$type] = array('key' => $key, 'updatedAt' => now_dt(), 'updatedBy' => (string)$acc['name']);
+    $s['licenses'] = $lic;
+    save_settings_data($s);
+
+    audit_log('更新执照证件', (string)$acc['name'], $labels[$type]);
+    return array('ok' => true, 'type' => $type, 'key' => $key);
+}
+
 /* 员工端：健康证公示（只读，展示健康证与核验图片） */
 function api_food_safety_health_list($in)
 {

@@ -17,6 +17,9 @@
     'expiry-print': { title: '效期打印', role: 'staff', shell: 'staff', active: 'tasks' },
     'inventory': { title: '月底盘点', role: 'staff', shell: 'staff', active: 'tasks' },
     'inventory-preview': { title: '盘点预览', role: 'staff', shell: 'staff', active: 'tasks' },
+    'goods-loss': { title: '货损货赔', role: 'staff', shell: 'staff', active: 'profile' },
+    'dorm-manage': { title: '宿舍管理', role: 'staff', shell: 'staff', active: 'profile' },
+    'dorm': { title: '水电费公示', role: 'staff', shell: 'staff', active: 'profile' },
     'food-safety': { title: '食安档案', role: 'staff', shell: 'staff', active: 'profile' },
     'new-learn': { title: '上新学习', role: 'staff', shell: 'staff', active: 'profile' },
     'raise-apply': { title: '涨薪申请', role: 'staff', shell: 'staff', active: 'profile' },
@@ -37,6 +40,10 @@
     'contacts': { title: '门店人员', role: 'staff', shell: 'staff', active: 'profile' },
     'user-profile': { title: '用户主页', role: 'staff', shell: 'staff', active: 'profile' },
     'tasks': { title: '我的任务', role: 'staff', shell: 'staff', active: 'tasks' },
+    'ops': { title: '运营通待办任务', role: 'staff', shell: 'staff', active: 'profile', parent: 'profile.html' },
+    'ops-report': { title: '诊断周报', role: 'admin', shell: 'staff', active: 'profile', parent: 'profile.html' },
+    'orders': { title: '门店订单', role: 'staff', shell: 'staff', active: 'profile', parent: 'profile.html' },
+    'features': { title: '全部功能', role: 'staff', shell: 'staff', active: 'profile', parent: 'profile.html' },
     'shift-board': { title: '排班表', role: 'super', shell: 'staff', hideNav: true },
     'completed-tasks': { title: '已完成任务', role: 'staff', shell: 'staff', active: 'tasks' },
     'admin-dashboard': { title: '工作台', role: 'admin', shell: 'admin', active: 'admin-dashboard' },
@@ -50,11 +57,22 @@
     'admin-tasks': { title: '任务管理', role: 'admin', shell: 'admin', active: 'admin-tasks' },
     'admin-reimburse': { title: '报销管理', role: 'super', shell: 'admin', active: 'admin-reimburse' },
     'admin-settings': { title: '系统设置', role: 'super', shell: 'admin', active: 'admin-settings' },
+    'admin-broadcast': { title: '播报设置', role: 'super', shell: 'admin', active: 'admin-broadcast' },
     'admin-expiry': { title: '效期配置', role: 'super', shell: 'admin', active: 'admin-expiry' },
+    'admin-dorm': { title: '宿舍水电', role: 'super', shell: 'admin', active: 'admin-dorm' },
     'admin-approvals': { title: '审批中心', role: 'admin', shell: 'admin', active: 'admin-approvals' },
     'admin-more': { title: '管理', role: 'admin', shell: 'admin', active: 'admin-more' },
     'admin-notices': { title: '通知管理', role: 'admin', shell: 'admin', active: 'admin-notices' },
-    'cashier-expiry': { title: '门店收银端', role: 'guest', shell: 'none' }
+    'admin-orders': { title: '门店订单', role: 'admin', shell: 'admin', active: 'admin-orders' },
+    'admin-order-detail': { title: '订单详情', role: 'admin', shell: 'admin', active: 'admin-orders', parent: 'admin-orders.html' },
+    'admin-meals': { title: '出餐记录', role: 'admin', shell: 'admin', active: 'admin-meals' },
+    'admin-order-sync': { title: '门店助手', role: 'super', shell: 'admin', active: 'admin-order-sync' },
+    'admin-hr-sync': { title: 'HR 同步', role: 'super', shell: 'admin', active: 'admin-hr-sync' },
+    'admin-ops-sync': { title: '运营通', role: 'super', shell: 'admin', active: 'admin-ops-sync' },
+    'admin-feishu': { title: '飞书推送', role: 'super', shell: 'admin', active: 'admin-feishu' },
+    'admin-feie': { title: '飞鹅配置', role: 'super', shell: 'admin', active: 'admin-feie' },
+    'cashier-expiry': { title: '门店收银端', role: 'guest', shell: 'none' },
+    'cashier-orders': { title: '收银端 · 门店订单', role: 'guest', shell: 'none', parent: 'cashier-expiry.html' }
   };
 
   /* 一级页：保留底栏、不显示返回；效期已并入任务页，不再作为一级页 */
@@ -334,7 +352,7 @@
     banner.retries = 0;
     if (banner.destroy) { banner.destroy(); banner.destroy = null; }
     slot.innerHTML = '';
-    loadBannerData();
+    U.defer(loadBannerData);
   }
 
   function clearBannerRetry() {
@@ -347,7 +365,8 @@
     clearBannerRetry();
     var seq = ++banner.seq;
     var nseq = banner.noticeSeq;
-    api.noticeList('').then(function (r) {
+    /* 轮播只需要最新未读：按页取前 5 条，避免无分页时把全部公告正文拉回 */
+    api.noticeList('', 1, 5).then(function (r) {
       if (!banner.slot || banner.slot !== slot || seq !== banner.seq || nseq !== banner.noticeSeq) return;
       banner.notices = (r && r.list) || [];
       paintBanner();
@@ -521,36 +540,44 @@
       }
     }
 
-    api.noticeList('').then(function (r) {
-      var all = (r && r.list) || [];
-      var unread = pickUnreadNotices(all);
-      /* 有未读：轮播未读公告；全部已读：只展示最新一条 */
-      var list = unread.length
-        ? unread.slice(0, 5)
-        : all.slice().sort(function (a, b) {
-          return String(b.publishedAt || b.createdAt).localeCompare(String(a.publishedAt || a.createdAt));
-        }).slice(0, 1);
-      render(list);
-    }).catch(function () { render([]); });
+    U.defer(function () {
+      var ses = Auth.current() || {};
+      var key = 'notice.bar:' + (ses.accountId || ses.staffId || '');
+      api.cached(key, 60000, function () { return api.noticeList('', 1, 5); }).then(function (r) {
+        var all = (r && r.list) || [];
+        var unread = pickUnreadNotices(all);
+        /* 有未读：轮播未读公告；全部已读：只展示最新一条 */
+        var list = unread.length
+          ? unread.slice(0, 5)
+          : all.slice().sort(function (a, b) {
+            return String(b.publishedAt || b.createdAt).localeCompare(String(a.publishedAt || a.createdAt));
+          }).slice(0, 1);
+        render(list);
+      }).catch(function () { render([]); });
+    });
   };
 
   Layout.mountBirthdayBanner = function (slot) {
     if (!slot) return;
     slot.innerHTML = '';
-    api.birthdayList().then(function (r) {
-      var list = (r && r.list) || [];
-      if (!list.length) return;
-      var sig = birthdaySignature(list);
-      try {
-        if (window.localStorage && localStorage.getItem(BIRTHDAY_DISMISS_KEY) === sig) return;
-      } catch (e) { /* 无痕模式等场景忽略 */ }
-      slot.appendChild(birthdayBanner(list, function () {
+    U.defer(function () {
+      var ses = Auth.current() || {};
+      var key = 'birthday:' + (ses.accountId || ses.staffId || '');
+      api.cached(key, 60000, api.birthdayList).then(function (r) {
+        var list = (r && r.list) || [];
+        if (!list.length) return;
+        var sig = birthdaySignature(list);
         try {
-          if (window.localStorage) localStorage.setItem(BIRTHDAY_DISMISS_KEY, sig);
-        } catch (e) { /* 忽略 */ }
-        slot.innerHTML = '';
-      }));
-    }).catch(function () {});
+          if (window.localStorage && localStorage.getItem(BIRTHDAY_DISMISS_KEY) === sig) return;
+        } catch (e) { /* 无痕模式等场景忽略 */ }
+        slot.appendChild(birthdayBanner(list, function () {
+          try {
+            if (window.localStorage) localStorage.setItem(BIRTHDAY_DISMISS_KEY, sig);
+          } catch (e) { /* 忽略 */ }
+          slot.innerHTML = '';
+        }));
+      }).catch(function () {});
+    });
   };
 
   function noticeSlide(n) {
@@ -601,6 +628,8 @@
   function openNoticeFromBanner(id) {
     var go = function () { location.href = 'messages.html?notice=' + encodeURIComponent(id); };
     api.markNoticeRead(id).then(function () {
+      Layout.invalidateUnread('notice');
+      api.invalidate('notice.bar:');
       Layout.refreshNoticeUnread();
       go();
     }).catch(go);
@@ -717,9 +746,17 @@
   };
 
   var unreadPromise = null;
+  function unreadCacheKey(kind) {
+    var ses = Auth.current() || {};
+    return 'unread.' + kind + ':' + (ses.accountId || ses.staffId || '');
+  }
+  /* 标记已读后立即失效缓存，保证角标即时刷新 */
+  Layout.invalidateUnread = function (kind) {
+    api.invalidate('unread.' + (kind || '') + ':');
+  };
   Layout.refreshNoticeUnread = function (cb) {
     if (!unreadPromise) {
-      unreadPromise = api.noticeUnread().then(function (r) {
+      unreadPromise = api.cached(unreadCacheKey('notice'), 10000, api.noticeUnread).then(function (r) {
         Layout.setNoticeUnread(r ? r.unreadTotal : 0);
         return r || { unreadTotal: 0 };
       }).catch(function () { return { unreadTotal: 0 }; }).then(function (r) {
@@ -767,7 +804,7 @@
 
   Layout.refreshMessageUnread = function (cb) {
     if (!messagePromise) {
-      messagePromise = api.messageUnread().then(function (r) {
+      messagePromise = api.cached(unreadCacheKey('message'), 8000, api.messageUnread).then(function (r) {
         Layout.setMessageUnread(r ? r.unreadCount : 0);
         return messageUnread;
       }).catch(function () { return messageUnread; }).then(function (n) {
@@ -790,11 +827,12 @@
     });
     if (messageWatchStarted) return;
     messageWatchStarted = true;
+    /* 降低轮询频率：未读接口本身有短缓存，60 秒足够，避免频繁触发服务端惰性扫描 */
     setInterval(function () {
       if (document.hidden) return;
       Layout.refreshNoticeUnread();
       Layout.refreshMessageUnread();
-    }, 30000);
+    }, 60000);
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) {
         Layout.refreshNoticeUnread();
@@ -830,33 +868,49 @@
     taskOverdue = !!has;
     syncTaskDot();
   };
+
+  function taskCacheKey() {
+    var ses = Auth.current() || {};
+    return 'task.summary:' + (ses.accountId || ses.staffId || '');
+  }
+
+  /* 任务摘要（今日待完成/逾期）短缓存，底栏角标与首页共用，避免重复请求 */
+  Layout.getTaskSummary = function (ttl) {
+    var key = taskCacheKey();
+    var fetcher = api.taskSummary || api.taskMyList;
+    return api.cached(key, ttl || 20000, fetcher).catch(function (e) {
+      /* 后端未更新到摘要接口时，自动退回完整任务列表，保证角标仍可用 */
+      if (!api.taskSummary || fetcher === api.taskMyList) throw e;
+      return api.taskMyList().then(function (r) {
+        U.cache.set(key, r);
+        return r;
+      });
+    }).then(function (r) {
+      var todo = Math.max(0, Number(r && r.todayPending || 0));
+      Layout.setTaskPending(todo);
+      Layout.setTaskOverdue((r && r.overdueCount || 0) > 0);
+      return { pending: todo, overdue: Math.max(0, Number(r && r.overdueCount || 0)) };
+    });
+  };
+
   Layout.refreshTaskPending = function (cb) {
     if (!taskPromise) {
-      taskPromise = api.taskMyList().then(function (r) {
-        /* 角标只统计当天未完成（待完成 + 已驳回），逾期不计入 */
-        var todo = r.todayPending || 0;
-        Layout.setTaskPending(todo);
-        Layout.setTaskOverdue((r.overdueCount || 0) > 0);
-        return todo;
-      }).catch(function () { return 0; });
+      taskPromise = Layout.getTaskSummary().catch(function () { return null; }).then(function (r) {
+        taskPromise = null;
+        return r;
+      });
     }
     if (cb) taskPromise.then(cb);
   };
 
   function buildBottomNav(active) {
-    var ses = Auth.current();
-    var staff = (ses && Store.getStaff(ses.staffId)) || {};
-    /* 兼职不展示「任务」入口（页面本身不做拦截，直接访问仍按原身份规则处理） */
-    var isPartTime = String(staff.employmentType || '').trim() === '兼职';
+    /* 所有员工（含兼职、小时工）均展示「任务」入口 */
     var tabs = [
       { key: 'profile', label: '首页', icon: 'home', href: 'profile.html' },
       { key: 'tasks', label: '任务', icon: 'clipboard', href: 'tasks.html', badge: 'task' },
       { key: 'leave', label: leaveNavLabel(), icon: 'calendar', href: 'leave.html' },
       { key: 'account', label: '我的', icon: 'user', href: 'account.html' }
     ];
-    if (isPartTime) {
-      tabs = tabs.filter(function (t) { return t.key !== 'tasks'; });
-    }
     var nav = U.el('nav', { class: 'bottom-nav' }, tabs.map(function (t) {
       var iconWrap = U.el('span', { class: 'nav-icon', html: UI.icon(t.icon, 22) });
       if (t.badge === 'task') {
@@ -874,11 +928,55 @@
     }));
     /* 列数与实际入口数一致，2 列时仍等分居中，避免隐藏后左侧留空导致整体偏移 */
     nav.style.gridTemplateColumns = 'repeat(' + tabs.length + ', minmax(0, 1fr))';
-    if (!isPartTime) Layout.refreshTaskPending();
+    Layout.refreshTaskPending();
     return nav;
   }
 
-  /* 管理端侧栏：按 5 个一级模块分组 */
+  /* 超管后台：按 人员 / 门店运营 / 宿舍 / 系统设置 四组重建 */
+  var ADMIN_GROUPS_SUPER = [
+    {
+      label: '人员管理',
+      items: [
+        { key: 'admin-staff', label: '档案', icon: 'users', href: 'admin-staff.html', related: ['admin-staff', 'admin-staff-detail'] },
+        { key: 'admin-health-verify', label: '健康证', icon: 'shield', href: 'admin-health-verify.html' },
+        { key: 'admin-attendance', label: '考勤', icon: 'clock', href: 'admin-attendance.html' },
+        { key: 'admin-salary', label: '薪资', icon: 'money', href: 'admin-salary.html' },
+        { key: 'admin-score', label: '量化分', icon: 'star', href: 'admin-score.html' },
+        { key: 'admin-reimburse', label: '报销', icon: 'money', href: 'admin-reimburse.html' },
+        { key: 'admin-approvals', label: '审批中心', icon: 'check', href: 'admin-approvals.html', related: ['admin-approvals', 'admin-leave'] }
+      ]
+    },
+    {
+      label: '门店运营',
+      items: [
+        { key: 'admin-orders', label: '门店订单', icon: 'file', href: 'admin-orders.html', related: ['admin-orders', 'admin-order-detail'] },
+        { key: 'admin-expiry', label: '效期配置', icon: 'clock', href: 'admin-expiry.html' },
+        { key: 'admin-notices', label: '通知消息', icon: 'bell', href: 'admin-notices.html' },
+        { key: 'admin-tasks', label: '任务管理', icon: 'clipboard', href: 'admin-tasks.html' },
+        { key: 'admin-meals', label: '出餐记录', icon: 'clock', href: 'admin-meals.html' }
+      ]
+    },
+    {
+      label: '宿舍管理',
+      items: [
+        { key: 'admin-dorm', label: '宿舍水电', icon: 'home', href: 'admin-dorm.html' }
+      ]
+    },
+    {
+      label: '系统设置',
+      items: [
+        { key: 'admin-order-sync', label: '门店助手', icon: 'refresh', href: 'admin-order-sync.html' },
+        { key: 'admin-ops-sync', label: '运营通', icon: 'bell', href: 'admin-ops-sync.html' },
+        { key: 'admin-broadcast', label: '播报设置', icon: 'bell', href: 'admin-broadcast.html' },
+        { key: 'admin-feishu', label: '飞书推送', icon: 'bell', href: 'admin-feishu.html' },
+        { key: 'admin-feie', label: '飞鹅配置', icon: 'settings', href: 'admin-feie.html' },
+        { key: 'admin-settings', label: '系统设置', icon: 'settings', href: 'admin-settings.html' },
+        { key: 'admin-hr-sync', label: 'HR 同步', icon: 'clock', href: 'admin-hr-sync.html' }
+      ]
+    }
+  ];
+
+  /* 普通管理员：保持原分组，仅隐藏超管专属入口 */
   var ADMIN_GROUPS = [
     {
       label: '概览',
@@ -904,15 +1002,22 @@
       label: '运营',
       items: [
         { key: 'admin-tasks', label: '任务管理', icon: 'clipboard', href: 'admin-tasks.html' },
+        { key: 'admin-orders', label: '门店订单', icon: 'file', href: 'admin-orders.html' },
+        { key: 'admin-meals', label: '出餐记录', icon: 'clock', href: 'admin-meals.html' },
         { key: 'admin-expiry', label: '效期配置', icon: 'clock', href: 'admin-expiry.html', superOnly: true },
         { key: 'admin-salary', label: '薪资管理', icon: 'money', href: 'admin-salary.html' },
         { key: 'admin-score', label: '量化分管理', icon: 'star', href: 'admin-score.html' },
-        { key: 'admin-notices', label: '通知管理', icon: 'bell', href: 'admin-notices.html' }
+        { key: 'admin-notices', label: '通知管理', icon: 'bell', href: 'admin-notices.html' },
+        { key: 'admin-dorm', label: '宿舍水电', icon: 'home', href: 'admin-dorm.html', superOnly: true }
       ]
     },
     {
       label: '系统',
       items: [
+        { key: 'admin-order-sync', label: '订单同步', icon: 'refresh', href: 'admin-order-sync.html', superOnly: true },
+        { key: 'admin-hr-sync', label: 'HR 同步', icon: 'clock', href: 'admin-hr-sync.html', superOnly: true },
+        { key: 'admin-ops-sync', label: '运营通配置', icon: 'bell', href: 'admin-ops-sync.html', superOnly: true },
+        { key: 'admin-broadcast', label: '播报设置', icon: 'bell', href: 'admin-broadcast.html', superOnly: true },
         { key: 'admin-settings', label: '系统设置', icon: 'settings', href: 'admin-settings.html', superOnly: true }
       ]
     }
@@ -924,7 +1029,7 @@
     { key: 'admin-staff', label: '员工', icon: 'users', href: 'admin-staff.html', related: ['admin-staff', 'admin-staff-detail', 'admin-health-verify', 'admin-attendance'] },
     { key: 'admin-approvals', label: '审批', icon: 'check', href: 'admin-approvals.html', related: ['admin-approvals', 'admin-leave', 'admin-reimburse'] },
     { key: 'admin-tasks', label: '任务', icon: 'clipboard', href: 'admin-tasks.html', related: ['admin-tasks', 'admin-expiry'] },
-    { key: 'admin-more', label: '管理', icon: 'settings', href: 'admin-more.html', related: ['admin-more', 'admin-salary', 'admin-score', 'admin-notices', 'admin-settings'] }
+    { key: 'admin-more', label: '管理', icon: 'settings', href: 'admin-more.html', related: ['admin-more', 'admin-salary', 'admin-score', 'admin-notices', 'admin-settings', 'admin-dorm', 'admin-orders', 'admin-order-detail', 'admin-meals', 'admin-order-sync', 'admin-hr-sync', 'admin-ops-sync', 'admin-broadcast', 'admin-feishu', 'admin-feie'] }
   ];
 
   function adminActive(item, active) {
@@ -991,36 +1096,67 @@
     var info = api.storeInfo();
     var app = U.el('div', { class: 'admin-app' });
 
+    var navGroups = ses.role === 'superadmin' ? ADMIN_GROUPS_SUPER : ADMIN_GROUPS;
     var nav = U.el('nav', { class: 'side-nav' });
+    var collapseBtn = U.el('button', {
+      class: 'icon-btn side-collapse-btn', type: 'button', 'aria-label': '收起侧边栏',
+      title: '收起 / 展开侧边栏', html: UI.icon('menu', 18)
+    });
     nav.appendChild(U.el('div', { class: 'side-brand' }, [
       U.el('div', { class: 'brand-mark', text: '塔' }),
       U.el('div', { class: 'side-brand-text' }, [
         U.el('strong', { text: '塔斯汀' }),
         U.el('span', { text: '门店人员管理系统' })
-      ])
+      ]),
+      collapseBtn
     ]));
     nav.appendChild(U.el('div', { class: 'side-store' }, [
       U.el('div', { class: 'side-store-name', text: info.shortName }),
       U.el('div', { class: 'side-store-code', text: '门店代号 ' + info.code })
     ]));
     var navList = U.el('div', { class: 'side-list' });
-    ADMIN_GROUPS.forEach(function (group) {
+    function navLink(item, extraClass) {
+      var active = adminActive(item, opts.active);
+      return U.el('a', {
+        class: 'side-item' + (extraClass ? ' ' + extraClass : '') + (active ? ' active' : ''),
+        href: item.href,
+        onclick: function () {
+          if (window.matchMedia && window.matchMedia('(max-width: 899px)').matches) {
+            app.classList.remove('nav-open');
+          }
+        }
+      }, [
+        U.el('span', { class: 'side-item-icon', html: UI.icon(item.icon, 19) }),
+        U.el('span', { class: 'side-item-label', text: item.label })
+      ]);
+    }
+    if (ses.role === 'superadmin') {
+      navList.appendChild(navLink({ key: 'admin-dashboard', label: '工作台', icon: 'grid', href: 'admin-dashboard.html' }, 'side-item-home'));
+    }
+    navGroups.forEach(function (group) {
       var items = group.items.filter(function (item) {
         return !(item.superOnly && ses.role !== 'superadmin');
       });
       if (!items.length) return;
       navList.appendChild(U.el('div', { class: 'side-group-label', text: group.label }));
-      items.forEach(function (item) {
-        var active = adminActive(item, opts.active);
-        navList.appendChild(U.el('a', {
-          class: 'side-item' + (active ? ' active' : ''), href: item.href
-        }, [
-          U.el('span', { class: 'side-item-icon', html: UI.icon(item.icon, 19) }),
-          U.el('span', { class: 'side-item-label', text: item.label })
-        ]));
-      });
+      items.forEach(function (item) { navList.appendChild(navLink(item)); });
     });
     nav.appendChild(navList);
+
+    /* 桌面端收起 / 展开；窄屏由顶栏菜单按钮打开抽屉 */
+    var COLLAPSE_KEY = 'ts_admin_side_collapsed';
+    try {
+      if (localStorage.getItem(COLLAPSE_KEY) === '1') app.classList.add('side-collapsed');
+    } catch (e) { /* 隐私模式下忽略 */ }
+    collapseBtn.addEventListener('click', function () {
+      var next = !app.classList.contains('side-collapsed');
+      app.classList.toggle('side-collapsed', next);
+      try { localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0'); } catch (e) { /* 忽略 */ }
+    });
+    var overlay = U.el('div', {
+      class: 'side-overlay',
+      onclick: function () { app.classList.remove('nav-open'); }
+    });
 
     nav.appendChild(U.el('div', { class: 'side-user' }, [
       UI.userAvatar(staff.name || ses.name, staff.avatar, 'avatar-sm'),
@@ -1054,6 +1190,11 @@
       }),
       U.el('div', { class: 'admin-hero-top' }, [
         U.el('div', { class: 'admin-hero-left' }, [
+          U.el('button', {
+            class: 'icon-btn admin-menu-btn', type: 'button', 'aria-label': '打开菜单',
+            html: UI.icon('menu', 20),
+            onclick: function () { app.classList.toggle('nav-open'); }
+          }),
           U.el('button', {
             class: 'icon-btn admin-back-btn', type: 'button', 'aria-label': '返回',
             html: UI.icon('arrowLeft', 20),
@@ -1108,6 +1249,7 @@
     });
 
     app.appendChild(nav);
+    app.appendChild(overlay);
     app.appendChild(U.el('div', { class: 'admin-body' }, [top, main]));
     app.appendChild(bottom);
     root.appendChild(app);

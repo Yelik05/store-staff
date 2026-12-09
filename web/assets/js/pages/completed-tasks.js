@@ -76,9 +76,7 @@
         ]),
         U.el('span', { class: 'small muted', text: hint })
       ]));
-      list.forEach(function (t) {
-        card.appendChild(item(t));
-      });
+      UI.renderChunked(card, list, function (t) { return item(t); }, { chunk: 20 });
       return card;
     }
 

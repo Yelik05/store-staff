@@ -60,7 +60,7 @@
       api.getFileUrl(avatarKey).then(function (url) {
         if (!url) return;
         el.style.background = 'none';
-        el.innerHTML = '<img src="' + url + '" style="width:100%;height:100%;object-fit:cover" alt="">';
+        el.innerHTML = '<img src="' + url + '" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover" alt="">';
       });
     }
     return el;
@@ -312,6 +312,46 @@
       ]));
     }
     return wrap;
+  };
+
+  /* 大列表分片渲染：先挂首屏，滚动到“加载更多”附近再追加，避免一次性创建大量 DOM */
+  UI.renderChunked = function (container, items, renderItem, opts) {
+    opts = opts || {};
+    var chunk = opts.chunk || 30;
+    var cursor = 0;
+    var observer = null;
+    var moreBtn = U.el('button', {
+      class: 'btn btn-ghost btn-sm', type: 'button', text: opts.moreText || '加载更多'
+    });
+    moreBtn.style.display = 'block';
+    moreBtn.style.margin = '10px auto 0';
+    moreBtn.addEventListener('click', append);
+
+    function append() {
+      var end = Math.min(items.length, cursor + chunk);
+      for (; cursor < end; cursor++) container.appendChild(renderItem(items[cursor], cursor));
+      if (moreBtn.parentNode === container) container.appendChild(moreBtn);
+      if (cursor >= items.length) {
+        if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+        if (observer) { observer.disconnect(); observer = null; }
+      } else if (!moreBtn.parentNode) {
+        container.appendChild(moreBtn);
+      }
+    }
+
+    append();
+    if (cursor < items.length && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(function (entries) {
+        if (entries.some(function (e) { return e.isIntersecting; })) append();
+      }, { rootMargin: '400px 0px' });
+      observer.observe(moreBtn);
+    }
+    return {
+      append: append,
+      destroy: function () {
+        if (observer) { observer.disconnect(); observer = null; }
+      }
+    };
   };
 
   UI.emptyState = function (opts) {

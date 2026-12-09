@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS staff (
   birth DATE NULL,
   phone VARCHAR(20) NOT NULL,
   address VARCHAR(120) NOT NULL DEFAULT '',
+  dorm TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否住宿舍；1=是，首页显示宿舍水电',
   position VARCHAR(20) NOT NULL DEFAULT '店员',
   employment_type VARCHAR(10) NOT NULL DEFAULT '全职',
   hire_date DATE NULL,
@@ -364,6 +365,87 @@ CREATE TABLE IF NOT EXISTS task_submissions (
   CONSTRAINT fk_task_sub_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 任务检查题库：子分类 / 题目 / 草稿答案
+CREATE TABLE IF NOT EXISTS task_subcategories (
+  id VARCHAR(24) NOT NULL,
+  template_id VARCHAR(24) NOT NULL COMMENT '所属母任务模板 ID',
+  name VARCHAR(60) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  status ENUM('enabled','disabled') NOT NULL DEFAULT 'enabled',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_task_sub_tpl (template_id, status, sort_order),
+  CONSTRAINT fk_task_sub_tpl FOREIGN KEY (template_id) REFERENCES task_templates (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS task_check_items (
+  id VARCHAR(24) NOT NULL,
+  template_id VARCHAR(24) NOT NULL COMMENT '冗余母任务模板 ID',
+  subcategory_id VARCHAR(24) NOT NULL,
+  title VARCHAR(200) NOT NULL COMMENT '题目 / 检查项名称，支持换行',
+  description TEXT NULL COMMENT '补充说明，支持换行',
+  link_url VARCHAR(500) NOT NULL DEFAULT '' COMMENT '关联链接（可选，员工端新窗口打开）',
+  requires_photo TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1=只显示图片上传位；0=只显示合格按钮',
+  sample_images_json TEXT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  status ENUM('enabled','disabled') NOT NULL DEFAULT 'enabled',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_task_item_tpl (template_id, status, sort_order),
+  KEY idx_task_item_sub (subcategory_id, status, sort_order),
+  CONSTRAINT fk_task_item_tpl FOREIGN KEY (template_id) REFERENCES task_templates (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_task_item_sub FOREIGN KEY (subcategory_id) REFERENCES task_subcategories (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS task_check_answers (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  instance_id BIGINT UNSIGNED NOT NULL,
+  item_id VARCHAR(24) NOT NULL,
+  staff_id VARCHAR(16) NOT NULL,
+  result ENUM('pass','fail') NULL,
+  photos_json TEXT NULL,
+  note VARCHAR(500) NOT NULL DEFAULT '',
+  status ENUM('draft','submitted') NOT NULL DEFAULT 'draft',
+  submitted_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_check_answer (instance_id, item_id, staff_id),
+  KEY idx_task_check_staff (staff_id, status),
+  KEY idx_task_check_item (item_id),
+  CONSTRAINT fk_task_check_inst FOREIGN KEY (instance_id) REFERENCES task_instances (id) ON DELETE CASCADE,
+  CONSTRAINT fk_task_check_item FOREIGN KEY (item_id) REFERENCES task_check_items (id) ON DELETE CASCADE,
+  CONSTRAINT fk_task_check_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 题库子分类分配
+CREATE TABLE IF NOT EXISTS task_check_assignments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  instance_id BIGINT UNSIGNED NOT NULL,
+  subcategory_id VARCHAR(24) NOT NULL,
+  staff_id VARCHAR(16) NOT NULL,
+  assigned_by VARCHAR(16) NULL,
+  status ENUM('assigned','submitted') NOT NULL DEFAULT 'assigned',
+  submitted_at DATETIME NULL,
+  review_status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending' COMMENT '子任务审核状态',
+  reviewed_by VARCHAR(40) NOT NULL DEFAULT '' COMMENT '审核人',
+  reviewed_at DATETIME NULL COMMENT '审核时间',
+  review_note VARCHAR(255) NOT NULL DEFAULT '' COMMENT '审核备注 / 驳回原因',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_task_check_assign_sub (instance_id, subcategory_id),
+  KEY idx_task_check_assign_staff (instance_id, staff_id),
+  KEY idx_task_check_assign_subcat (subcategory_id),
+  KEY idx_task_check_assign_review (instance_id, status, review_status),
+  CONSTRAINT fk_task_check_assign_inst FOREIGN KEY (instance_id) REFERENCES task_instances (id) ON DELETE CASCADE,
+  CONSTRAINT fk_task_check_assign_sub FOREIGN KEY (subcategory_id) REFERENCES task_subcategories (id) ON DELETE CASCADE,
+  CONSTRAINT fk_task_check_assign_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_task_check_assign_by FOREIGN KEY (assigned_by) REFERENCES staff (id) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS shift_requests (
   id VARCHAR(24) NOT NULL,
   staff_id VARCHAR(16) NOT NULL,
@@ -550,7 +632,7 @@ CREATE TABLE IF NOT EXISTS reimburse_claims (
 CREATE TABLE IF NOT EXISTS webhook_push_logs (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   event VARCHAR(32) NOT NULL DEFAULT 'task.due_soon',
-  channel VARCHAR(16) NOT NULL DEFAULT 'public' COMMENT '推送通道：public/personal',
+  channel VARCHAR(16) NOT NULL DEFAULT 'public' COMMENT '推送通道：public/personal/ops',
   recipient_id VARCHAR(40) NOT NULL DEFAULT '' COMMENT '个人提醒的接收人员工ID',
   dedupe_key VARCHAR(120) NOT NULL COMMENT '去重键：事件|实例ID|提前分钟数',
   ref_type VARCHAR(24) NOT NULL DEFAULT '',
@@ -643,6 +725,7 @@ CREATE TABLE IF NOT EXISTS expiry_categories (
   id VARCHAR(32) NOT NULL,
   name VARCHAR(60) NOT NULL,
   sort_order INT NOT NULL DEFAULT 0,
+  pinned TINYINT(1) NOT NULL DEFAULT 0 COMMENT '置顶：打印效期页分类排在最前',
   enabled TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,
@@ -694,7 +777,9 @@ CREATE TABLE IF NOT EXISTS expiry_records (
 CREATE TABLE IF NOT EXISTS expiry_print_materials (
   id VARCHAR(32) NOT NULL,
   category_name VARCHAR(40) NOT NULL DEFAULT '',
+  category_names TEXT NOT NULL COMMENT '分类名称 JSON 数组，支持多分类；category_name 保留首个分类',
   name VARCHAR(100) NOT NULL,
+  qr_name VARCHAR(60) NOT NULL DEFAULT '' COMMENT '二维码内 boomName，留空用 name',
   storage VARCHAR(40) NOT NULL DEFAULT '',
   shelf_life_hours INT NOT NULL DEFAULT 24,
   expiry_mode VARCHAR(10) NOT NULL DEFAULT 'hours' COMMENT 'hours=按小时, closing=打烊到期',
@@ -717,6 +802,7 @@ CREATE TABLE IF NOT EXISTS expiry_print_records (
   id VARCHAR(32) NOT NULL,
   material_id VARCHAR(32) NOT NULL DEFAULT '',
   material_name VARCHAR(100) NOT NULL DEFAULT '',
+  qr_name VARCHAR(60) NOT NULL DEFAULT '' COMMENT '二维码内 boomName 快照',
   category_name VARCHAR(40) NOT NULL DEFAULT '',
   storage VARCHAR(40) NOT NULL DEFAULT '',
   printed_at DATETIME NOT NULL,
@@ -867,6 +953,21 @@ CREATE TABLE IF NOT EXISTS material_scraps (
   KEY idx_scrap_date (scrap_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+/* 货损货赔：一次登记可含多个货品，记录货损金额与赔付金额 */
+CREATE TABLE IF NOT EXISTS goods_loss_records (
+  id VARCHAR(40) NOT NULL,
+  record_date DATE NOT NULL,
+  items_json MEDIUMTEXT NOT NULL,
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  paid TINYINT(1) NOT NULL DEFAULT 0,
+  operator VARCHAR(40) NOT NULL DEFAULT '',
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_goods_loss_date (record_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /* 综合星级：平台中差评与复盘回复 */
 CREATE TABLE IF NOT EXISTS platform_reviews (
   id VARCHAR(40) NOT NULL,
@@ -935,6 +1036,67 @@ CREATE TABLE IF NOT EXISTS staff_certificates (
   KEY idx_cert_category (category)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+/* 宿舍水电：按月公示账单，住宿员工可提交支付记录，店长确认收款 */
+CREATE TABLE IF NOT EXISTS dorm_bills (
+  id VARCHAR(40) NOT NULL,
+  month CHAR(7) NOT NULL,
+  water_fee DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  electric_fee DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  other_fee DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  total_fee DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  headcount INT NOT NULL DEFAULT 0 COMMENT '公示时参与分摊的住宿人数快照',
+  total_days INT NOT NULL DEFAULT 0 COMMENT '当月住宿人天总数',
+  day_rate DECIMAL(10,4) NOT NULL DEFAULT 0.0000 COMMENT '每人每天单价 = 总费用 / 总人天',
+  per_person DECIMAL(10,2) NOT NULL DEFAULT 0.00 COMMENT '人均应缴参考金额',
+  note VARCHAR(500) NOT NULL DEFAULT '',
+  payee_name VARCHAR(40) NOT NULL DEFAULT '',
+  pay_qr_key VARCHAR(255) NOT NULL DEFAULT '' COMMENT '收款二维码图片 key',
+  deadline DATE NULL,
+  status ENUM('published','closed') NOT NULL DEFAULT 'published',
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_dorm_bill_month (month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS dorm_bill_shares (
+  bill_id VARCHAR(40) NOT NULL,
+  staff_id VARCHAR(16) NOT NULL,
+  staff_name VARCHAR(40) NOT NULL DEFAULT '',
+  dorm_days INT NOT NULL DEFAULT 0 COMMENT '当月实际住宿天数',
+  amount DECIMAL(10,2) NOT NULL DEFAULT 0.00 COMMENT '按人天分摊的应缴金额',
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (bill_id, staff_id),
+  KEY idx_dorm_share_staff (staff_id),
+  CONSTRAINT fk_dorm_share_bill FOREIGN KEY (bill_id) REFERENCES dorm_bills (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_dorm_share_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS dorm_payments (
+  id VARCHAR(40) NOT NULL,
+  bill_id VARCHAR(40) NOT NULL,
+  month CHAR(7) NOT NULL DEFAULT '',
+  staff_id VARCHAR(16) NOT NULL,
+  staff_name VARCHAR(40) NOT NULL DEFAULT '',
+  amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  status ENUM('pending','confirmed','rejected') NOT NULL DEFAULT 'pending',
+  proof_key VARCHAR(255) NOT NULL DEFAULT '' COMMENT '支付凭证图片 key',
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  review_note VARCHAR(200) NOT NULL DEFAULT '' COMMENT '驳回原因',
+  paid_at DATETIME NULL,
+  confirmed_by VARCHAR(40) NOT NULL DEFAULT '',
+  confirmed_at DATETIME NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_dorm_payment_bill_staff (bill_id, staff_id),
+  KEY idx_dorm_payment_staff (staff_id, month),
+  KEY idx_dorm_payment_status (status),
+  CONSTRAINT fk_dorm_payment_bill FOREIGN KEY (bill_id) REFERENCES dorm_bills (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_dorm_payment_staff FOREIGN KEY (staff_id) REFERENCES staff (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /* 月底盘点单：按月唯一，明细以 JSON 保存（物料、规格、数量、到期时间） */
 CREATE TABLE IF NOT EXISTS inventory_sheets (
   id VARCHAR(40) NOT NULL,
@@ -948,5 +1110,643 @@ CREATE TABLE IF NOT EXISTS inventory_sheets (
   PRIMARY KEY (id),
   UNIQUE KEY uk_inventory_month (month)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* ============ 食安巡检（并入食安档案） ============ */
+
+/* 巡检模板：对应《食安&QSC稽核表-2025年9.0版》 */
+CREATE TABLE IF NOT EXISTS inspection_templates (
+  id VARCHAR(24) NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  standard VARCHAR(120) NOT NULL DEFAULT '',
+  version VARCHAR(20) NOT NULL DEFAULT '',
+  total_items INT NOT NULL DEFAULT 0,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 巡检分区：区域 / 子区域两级 */
+CREATE TABLE IF NOT EXISTS inspection_sections (
+  id VARCHAR(24) NOT NULL,
+  template_id VARCHAR(24) NOT NULL,
+  parent_id VARCHAR(24) NULL,
+  name VARCHAR(60) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_insp_sec_tpl (template_id, sort_order),
+  KEY idx_insp_sec_parent (parent_id),
+  CONSTRAINT fk_insp_sec_tpl FOREIGN KEY (template_id) REFERENCES inspection_templates (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_sec_parent FOREIGN KEY (parent_id) REFERENCES inspection_sections (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 检查项 */
+CREATE TABLE IF NOT EXISTS inspection_items (
+  id VARCHAR(24) NOT NULL,
+  template_id VARCHAR(24) NOT NULL,
+  section_id VARCHAR(24) NOT NULL,
+  content VARCHAR(500) NOT NULL,
+  result_type ENUM('pass_fail','pass_fail_na') NOT NULL DEFAULT 'pass_fail_na',
+  photo_required_on_fail TINYINT(1) NOT NULL DEFAULT 1,
+  sort_order INT NOT NULL DEFAULT 0,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_insp_item_sec (section_id, sort_order),
+  KEY idx_insp_item_tpl (template_id),
+  CONSTRAINT fk_insp_item_tpl FOREIGN KEY (template_id) REFERENCES inspection_templates (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_item_sec FOREIGN KEY (section_id) REFERENCES inspection_sections (id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 关联稽核项字典（S项/M项/设备设施/厨房环境…） */
+CREATE TABLE IF NOT EXISTS inspection_audit_refs (
+  code VARCHAR(40) NOT NULL,
+  category VARCHAR(40) NOT NULL DEFAULT '',
+  title VARCHAR(120) NOT NULL DEFAULT '',
+  standard VARCHAR(120) NOT NULL DEFAULT '',
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (code),
+  KEY idx_insp_ref_cat (category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 检查项-稽核项多对多 */
+CREATE TABLE IF NOT EXISTS inspection_item_refs (
+  item_id VARCHAR(24) NOT NULL,
+  ref_code VARCHAR(40) NOT NULL,
+  PRIMARY KEY (item_id, ref_code),
+  KEY idx_insp_item_ref_code (ref_code),
+  CONSTRAINT fk_insp_item_ref_item FOREIGN KEY (item_id) REFERENCES inspection_items (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_item_ref_ref FOREIGN KEY (ref_code) REFERENCES inspection_audit_refs (code) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 巡检单 */
+CREATE TABLE IF NOT EXISTS inspection_records (
+  id VARCHAR(40) NOT NULL,
+  template_id VARCHAR(24) NOT NULL,
+  template_version VARCHAR(20) NOT NULL DEFAULT '',
+  store_code VARCHAR(20) NOT NULL DEFAULT '',
+  inspect_date DATE NOT NULL,
+  cycle VARCHAR(20) NOT NULL DEFAULT '日常巡检',
+  inspector_id VARCHAR(16) NULL,
+  inspector_name VARCHAR(40) NOT NULL DEFAULT '',
+  status ENUM('draft','submitted','rectifying','completed','cancelled') NOT NULL DEFAULT 'draft',
+  rectification_status ENUM('pending','completed') NOT NULL DEFAULT 'pending',
+  total_items INT NOT NULL DEFAULT 0,
+  pass_count INT NOT NULL DEFAULT 0,
+  fail_count INT NOT NULL DEFAULT 0,
+  na_count INT NOT NULL DEFAULT 0,
+  score DECIMAL(5,2) NOT NULL DEFAULT 0,
+  summary VARCHAR(500) NOT NULL DEFAULT '',
+  zones_json TEXT NULL,
+  submitted_at DATETIME NULL,
+  completed_at DATETIME NULL,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_insp_rec_date (inspect_date, status),
+  KEY idx_insp_rec_inspector (inspector_id),
+  CONSTRAINT fk_insp_rec_tpl FOREIGN KEY (template_id) REFERENCES inspection_templates (id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_rec_staff FOREIGN KEY (inspector_id) REFERENCES staff (id) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 巡检结果明细：pending=未判定 */
+CREATE TABLE IF NOT EXISTS inspection_results (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  record_id VARCHAR(40) NOT NULL,
+  item_id VARCHAR(24) NOT NULL,
+  section_id VARCHAR(24) NOT NULL,
+  result ENUM('pending','pass','fail','na') NOT NULL DEFAULT 'pending',
+  remark VARCHAR(500) NOT NULL DEFAULT '',
+  photos_json TEXT NULL,
+  signed_by VARCHAR(40) NOT NULL DEFAULT '',
+  signature_file VARCHAR(160) NOT NULL DEFAULT '',
+  signed_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_insp_result (record_id, item_id),
+  KEY idx_insp_result_item (item_id, result),
+  CONSTRAINT fk_insp_result_rec FOREIGN KEY (record_id) REFERENCES inspection_records (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_result_item FOREIGN KEY (item_id) REFERENCES inspection_items (id) ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 机会点 / 整改单 */
+CREATE TABLE IF NOT EXISTS inspection_issues (
+  id VARCHAR(40) NOT NULL,
+  record_id VARCHAR(40) NOT NULL,
+  result_id BIGINT UNSIGNED NULL,
+  item_id VARCHAR(24) NOT NULL,
+  description VARCHAR(500) NOT NULL DEFAULT '',
+  reason VARCHAR(500) NOT NULL DEFAULT '',
+  action VARCHAR(500) NOT NULL DEFAULT '',
+  before_photos_json TEXT NULL,
+  after_photos_json TEXT NULL,
+  assignee_id VARCHAR(16) NULL,
+  assignee_name VARCHAR(40) NOT NULL DEFAULT '',
+  due_date DATE NULL,
+  status ENUM('pending','rectifying','done','closed') NOT NULL DEFAULT 'pending',
+  rectified_at DATETIME NULL,
+  signature VARCHAR(160) NOT NULL DEFAULT '',
+  signed_at DATETIME NULL,
+  created_by VARCHAR(40) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_insp_issue_rec (record_id),
+  KEY idx_insp_issue_status (status, due_date),
+  KEY idx_insp_issue_assignee (assignee_id),
+  CONSTRAINT fk_insp_issue_rec FOREIGN KEY (record_id) REFERENCES inspection_records (id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_issue_result FOREIGN KEY (result_id) REFERENCES inspection_results (id) ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT fk_insp_issue_staff FOREIGN KEY (assignee_id) REFERENCES staff (id) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 塔斯汀门店助手订单 / 出餐数据同步（详见 migrations/20261216_tastien_order_sync.sql）
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS tastien_sync_config (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  enabled TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否启用定时同步',
+  base_url VARCHAR(160) NOT NULL DEFAULT 'https://sss-app.tastientech.com',
+  username_enc TEXT NULL COMMENT '登录账号密文',
+  password_hash_enc TEXT NULL COMMENT '密码 SHA-256 值的密文，绝不存明文密码',
+  unique_code VARCHAR(40) NOT NULL DEFAULT '' COMMENT '登录设备唯一码',
+  brand_id INT NOT NULL DEFAULT 105717,
+  shop_id INT NOT NULL DEFAULT 17400,
+  channel TINYINT NOT NULL DEFAULT 4,
+  order_interval_sec INT NOT NULL DEFAULT 60 COMMENT '订单同步间隔（秒）',
+  meal_interval_sec INT NOT NULL DEFAULT 15 COMMENT '出餐同步间隔（秒）',
+  order_page_size INT NOT NULL DEFAULT 50,
+  order_pages INT NOT NULL DEFAULT 2,
+  order_lookback_days INT NOT NULL DEFAULT 1 COMMENT '订单回补天数，1=仅今天',
+  meal_page_size INT NOT NULL DEFAULT 50,
+  meal_pages INT NOT NULL DEFAULT 2,
+  broadcast_max_age_sec INT NOT NULL DEFAULT 600 COMMENT '已废弃：出餐播报已迁移到 broadcast_queue，由播报设置统一处理；保留列仅为兼容历史数据',
+  broadcast_template VARCHAR(255) NOT NULL DEFAULT '请 {no} 号取餐' COMMENT '已废弃：模板改到 store_settings.settings_json.broadcast.types.meal_pickup',
+  portal_refresh_sec INT NOT NULL DEFAULT 8 COMMENT '订单列表自动刷新间隔（秒，5-60）',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tastien_auth_state (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  token_enc TEXT NULL COMMENT 'JWT 密文',
+  token_expires_at DATETIME NULL,
+  logged_in_at DATETIME NULL,
+  login_error VARCHAR(255) NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tastien_orders (
+  order_id VARCHAR(40) NOT NULL,
+  shop_id INT NOT NULL DEFAULT 0,
+  brand_id INT NOT NULL DEFAULT 0,
+  platform INT NOT NULL DEFAULT 0,
+  platform_str VARCHAR(40) NOT NULL DEFAULT '',
+  channel VARCHAR(16) NOT NULL DEFAULT 'other' COMMENT '渠道分组：delivery 外卖 / groupbuy 团购 / miniapp 小程序 / other 其他',
+  order_type INT NOT NULL DEFAULT 0,
+  status INT NOT NULL DEFAULT 0,
+  refunded TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否退款订单：1 是',
+  day_sn BIGINT NULL,
+  pick_up_no VARCHAR(20) NOT NULL DEFAULT '',
+  income DECIMAL(12,2) NOT NULL DEFAULT 0,
+  total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  user_paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  estimated_time DATETIME NULL,
+  completed_time DATETIME NULL,
+  book TINYINT(1) NOT NULL DEFAULT 0,
+  order_desc VARCHAR(255) NOT NULL DEFAULT '',
+  phone VARCHAR(40) NOT NULL DEFAULT '',
+  user_name VARCHAR(60) NOT NULL DEFAULT '',
+  desk_name VARCHAR(40) NOT NULL DEFAULT '',
+  decca_name VARCHAR(40) NOT NULL DEFAULT '',
+  meal_status INT NOT NULL DEFAULT 0,
+  meal_time DATETIME NULL,
+  meal_operate VARCHAR(80) NOT NULL DEFAULT '',
+  meal_stage VARCHAR(16) NOT NULL DEFAULT 'none' COMMENT '出餐阶段：done 已出餐 / preparing 备餐中 / cancelled 出餐取消 / none 未出餐',
+  biz_date DATE NOT NULL,
+  raw_json LONGTEXT NULL,
+  detail_synced_at DATETIME NULL,
+  first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  synced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (order_id),
+  KEY idx_tastien_orders_biz_date (biz_date),
+  KEY idx_tastien_orders_status (status),
+  KEY idx_tastien_orders_pickup (pick_up_no),
+  KEY idx_tastien_orders_meal (meal_status),
+  KEY idx_tastien_orders_channel (channel),
+  KEY idx_tastien_orders_refunded (refunded),
+  KEY idx_tastien_orders_meal_stage (meal_stage),
+  KEY idx_tastien_orders_synced (synced_at),
+  KEY idx_tastien_orders_phone (shop_id, phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tastien_meal_logs (
+  id BIGINT UNSIGNED NOT NULL,
+  brand_id INT NOT NULL DEFAULT 0,
+  shop_id INT NOT NULL DEFAULT 0,
+  order_id VARCHAR(40) NOT NULL DEFAULT '',
+  day_sn BIGINT NULL,
+  pick_up_no VARCHAR(20) NOT NULL DEFAULT '',
+  platform INT NOT NULL DEFAULT 0,
+  meal_status INT NOT NULL DEFAULT 0,
+  delay_complete TINYINT(1) NOT NULL DEFAULT 0,
+  predict_meal_time DATETIME NULL,
+  meal_time DATETIME NULL,
+  operate VARCHAR(80) NOT NULL DEFAULT '',
+  meal_source VARCHAR(80) NOT NULL DEFAULT '',
+  biz_date DATE NOT NULL,
+  raw_json LONGTEXT NULL,
+  first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  synced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_tastien_meal_biz_date (biz_date),
+  KEY idx_tastien_meal_order (order_id),
+  KEY idx_tastien_meal_status (meal_status),
+  KEY idx_tastien_meal_time (meal_time),
+  KEY idx_tastien_meal_pickup (pick_up_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 已废弃：旧出餐播报队列，仅保留历史数据查询；新播报统一写入 broadcast_queue */
+CREATE TABLE IF NOT EXISTS tastien_broadcast_queue (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  meal_log_id BIGINT UNSIGNED NOT NULL,
+  order_id VARCHAR(40) NOT NULL DEFAULT '',
+  pick_up_no VARCHAR(20) NOT NULL DEFAULT '',
+  day_sn BIGINT NULL,
+  platform INT NOT NULL DEFAULT 0,
+  meal_time DATETIME NULL,
+  content VARCHAR(255) NOT NULL DEFAULT '',
+  status ENUM('pending','processing','done','failed') NOT NULL DEFAULT 'pending',
+  attempts INT NOT NULL DEFAULT 0,
+  last_error VARCHAR(255) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  processed_at DATETIME NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_tastien_broadcast_meal (meal_log_id),
+  KEY idx_tastien_broadcast_status (status),
+  KEY idx_tastien_broadcast_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tastien_sync_state (
+  task VARCHAR(20) NOT NULL,
+  last_started_at DATETIME NULL,
+  last_finished_at DATETIME NULL,
+  last_success_at DATETIME NULL,
+  last_error VARCHAR(500) NOT NULL DEFAULT '',
+  last_duration_ms INT NOT NULL DEFAULT 0,
+  last_fetched INT NOT NULL DEFAULT 0,
+  last_inserted INT NOT NULL DEFAULT 0,
+  last_updated INT NOT NULL DEFAULT 0,
+  last_queued INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (task)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tastien_sync_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task VARCHAR(20) NOT NULL DEFAULT '',
+  ok TINYINT(1) NOT NULL DEFAULT 1,
+  fetched INT NOT NULL DEFAULT 0,
+  inserted INT NOT NULL DEFAULT 0,
+  updated INT NOT NULL DEFAULT 0,
+  queued INT NOT NULL DEFAULT 0,
+  duration_ms INT NOT NULL DEFAULT 0,
+  message VARCHAR(500) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_tastien_sync_logs_task (task),
+  KEY idx_tastien_sync_logs_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 门店播报队列：配置存于 store_settings.settings_json.broadcast，队列独立建表 */
+CREATE TABLE IF NOT EXISTS broadcast_queue (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  biz_key VARCHAR(160) NOT NULL DEFAULT '' COMMENT '业务主键：order:订单号 / ops:运营通业务键',
+  source VARCHAR(32) NOT NULL DEFAULT '' COMMENT '来源：order_meituan_online / order_meituan_pickup / order_miniapp / ops_due_1h',
+  ref_id VARCHAR(80) NOT NULL DEFAULT '' COMMENT '业务引用：订单号 / 运营通业务键',
+  title VARCHAR(255) NOT NULL DEFAULT '' COMMENT '队列标题',
+  content VARCHAR(500) NOT NULL DEFAULT '' COMMENT '渲染后的播报文案',
+  status ENUM('pending','playing','done','failed','ignored') NOT NULL DEFAULT 'pending' COMMENT '待播/播报中/已播/失败/已忽略',
+  attempts INT NOT NULL DEFAULT 0 COMMENT '播报尝试次数',
+  last_error VARCHAR(255) NOT NULL DEFAULT '' COMMENT '失败原因',
+  scheduled_at DATETIME NULL COMMENT '计划播报时间',
+  played_at DATETIME NULL COMMENT '播报完成时间',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_broadcast_biz_key (biz_key),
+  KEY idx_broadcast_status (status, created_at),
+  KEY idx_broadcast_source (source),
+  KEY idx_broadcast_scheduled (scheduled_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+/* 顾客自助查询：限流配置与计数（只保存 IP / 手机号 HMAC） */
+CREATE TABLE IF NOT EXISTS tastien_query_config (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  ip_per_minute INT NOT NULL DEFAULT 6,
+  ip_per_day INT NOT NULL DEFAULT 40,
+  phone_per_day INT NOT NULL DEFAULT 4,
+  banner_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  banner_image VARCHAR(500) NOT NULL DEFAULT '',
+  banner_link VARCHAR(500) NOT NULL DEFAULT '',
+  banner_updated_at DATETIME NULL,
+  banner_updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL,
+  updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO tastien_query_config (id, ip_per_minute, ip_per_day, phone_per_day, updated_at, updated_by)
+SELECT 1, 6, 40, 4, NOW(), ''
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tastien_query_config WHERE id = 1);
+
+CREATE TABLE IF NOT EXISTS tastien_query_rate (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  scope VARCHAR(16) NOT NULL,
+  key_hash CHAR(64) NOT NULL,
+  window_key VARCHAR(20) NOT NULL,
+  hits INT UNSIGNED NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_tastien_query_rate (scope, key_hash, window_key),
+  KEY idx_tastien_query_rate_updated (updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- HR 平台门店排班 / 门店考勤日报 只读同步（详见 migrations/20261225_hr_schedule_attendance.sql）
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS hr_sync_config (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  enabled TINYINT(1) NOT NULL DEFAULT 0,
+  base_url VARCHAR(160) NOT NULL DEFAULT 'https://hr.tastien-external.com',
+  cookie_enc TEXT NULL,
+  cookie_updated_at DATETIME NULL,
+  last_cookie_error VARCHAR(255) NOT NULL DEFAULT '',
+  tree_code VARCHAR(120) NOT NULL DEFAULT 'tst-00036-00065-00004-00017-00032-00023',
+  stru_id VARCHAR(64) NOT NULL DEFAULT '',
+  belong_unit_stru_id VARCHAR(64) NOT NULL DEFAULT '',
+  root_id VARCHAR(20) NOT NULL DEFAULT 'tst',
+  org_type_code VARCHAR(10) NOT NULL DEFAULT '49',
+  org_alias VARCHAR(120) NOT NULL DEFAULT 'TA0051福州市农大金山校区店',
+  schedule_interval_sec INT NOT NULL DEFAULT 600,
+  attendance_interval_sec INT NOT NULL DEFAULT 1800,
+  schedule_lookback_days INT NOT NULL DEFAULT 1,
+  schedule_ahead_days INT NOT NULL DEFAULT 7,
+  attendance_lookback_days INT NOT NULL DEFAULT 3,
+  schedule_page_size INT NOT NULL DEFAULT 500,
+  attendance_page_size INT NOT NULL DEFAULT 100,
+  max_pages INT NOT NULL DEFAULT 20,
+  retry_times TINYINT UNSIGNED NOT NULL DEFAULT 2,
+  http_timeout_sec INT NOT NULL DEFAULT 20,
+  keepalive_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  keepalive_interval_sec INT NOT NULL DEFAULT 300,
+  webhook_type VARCHAR(10) NOT NULL DEFAULT 'none',
+  webhook_url_enc TEXT NULL,
+  last_invalid_notice_day DATE NULL,
+  notice_state VARCHAR(12) NOT NULL DEFAULT '',
+  last_notice_at DATETIME NULL,
+  webhook_last_error VARCHAR(500) NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO hr_sync_config (id, updated_at) VALUES (1, NOW());
+
+CREATE TABLE IF NOT EXISTS hr_schedules (
+  paiban_id VARCHAR(80) NOT NULL,
+  work_day DATE NOT NULL,
+  stru_tree_code VARCHAR(120) NOT NULL DEFAULT '',
+  org_alias VARCHAR(120) NOT NULL DEFAULT '',
+  manager_id VARCHAR(64) NOT NULL DEFAULT '',
+  predict_turnover DECIMAL(12,2) NOT NULL DEFAULT 0,
+  total_workhours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  manage_workhours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  production_workhours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  training_workhours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  manage_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  production_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  training_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  estimated_ratio VARCHAR(20) NOT NULL DEFAULT '',
+  total_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  direct_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  indirect_workhours_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  in_use VARCHAR(4) NOT NULL DEFAULT '',
+  day_of_week VARCHAR(10) NOT NULL DEFAULT '',
+  raw_json LONGTEXT NULL,
+  first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  synced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (paiban_id),
+  UNIQUE KEY uk_hr_schedule_day (work_day, stru_tree_code),
+  KEY idx_hr_schedule_work_day (work_day),
+  KEY idx_hr_schedule_synced (synced_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hr_attendance_daily (
+  id VARCHAR(80) NOT NULL,
+  hr_staff_key VARCHAR(120) NOT NULL DEFAULT '',
+  base_code VARCHAR(40) NOT NULL DEFAULT '',
+  staff_name VARCHAR(40) NOT NULL DEFAULT '',
+  staff_id VARCHAR(16) NULL,
+  matched_by VARCHAR(20) NOT NULL DEFAULT '',
+  pb_type VARCHAR(40) NOT NULL DEFAULT '',
+  identity_name VARCHAR(40) NOT NULL DEFAULT '',
+  post_org_name VARCHAR(60) NOT NULL DEFAULT '',
+  post_grade_name VARCHAR(60) NOT NULL DEFAULT '',
+  work_day DATE NOT NULL,
+  belong_unit_org_name VARCHAR(120) NOT NULL DEFAULT '',
+  dept_org_name VARCHAR(120) NOT NULL DEFAULT '',
+  kq_belong_stru_name VARCHAR(120) NOT NULL DEFAULT '',
+  time_num VARCHAR(10) NOT NULL DEFAULT '1',
+  pb VARCHAR(40) NOT NULL DEFAULT '',
+  pb_sb_time VARCHAR(10) NOT NULL DEFAULT '',
+  pb_xb_time VARCHAR(10) NOT NULL DEFAULT '',
+  pb_time DECIMAL(6,2) NOT NULL DEFAULT 0,
+  meal_time DECIMAL(6,2) NOT NULL DEFAULT 0,
+  pb_work_hour DECIMAL(6,2) NOT NULL DEFAULT 0,
+  dk VARCHAR(40) NOT NULL DEFAULT '',
+  dk_sb_time VARCHAR(10) NOT NULL DEFAULT '',
+  dk_xb_time VARCHAR(10) NOT NULL DEFAULT '',
+  confirm_text VARCHAR(40) NOT NULL DEFAULT '',
+  confirm_sb_time VARCHAR(10) NOT NULL DEFAULT '',
+  confirm_xb_time VARCHAR(10) NOT NULL DEFAULT '',
+  confirm_meal_time DECIMAL(6,2) NOT NULL DEFAULT 0,
+  sj_total_time DECIMAL(6,2) NOT NULL DEFAULT 0,
+  hour_diff DECIMAL(6,2) NOT NULL DEFAULT 0,
+  manager_confirm_state VARCHAR(20) NOT NULL DEFAULT '',
+  employee_confirm_state VARCHAR(20) NOT NULL DEFAULT '',
+  raw_json LONGTEXT NULL,
+  first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  synced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_hr_attendance_staff_day_seg (hr_staff_key, work_day, time_num),
+  KEY idx_hr_attendance_day (work_day),
+  KEY idx_hr_attendance_staff (staff_id),
+  KEY idx_hr_attendance_base (base_code),
+  KEY idx_hr_attendance_synced (synced_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hr_sync_state (
+  task VARCHAR(20) NOT NULL,
+  last_started_at DATETIME NULL,
+  last_finished_at DATETIME NULL,
+  last_success_at DATETIME NULL,
+  last_error VARCHAR(500) NOT NULL DEFAULT '',
+  last_duration_ms INT NOT NULL DEFAULT 0,
+  last_fetched INT NOT NULL DEFAULT 0,
+  last_inserted INT NOT NULL DEFAULT 0,
+  last_updated INT NOT NULL DEFAULT 0,
+  last_skipped INT NOT NULL DEFAULT 0,
+  last_detail VARCHAR(500) NOT NULL DEFAULT '',
+  PRIMARY KEY (task)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hr_sync_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task VARCHAR(20) NOT NULL DEFAULT '',
+  ok TINYINT(1) NOT NULL DEFAULT 1,
+  fetched INT NOT NULL DEFAULT 0,
+  inserted INT NOT NULL DEFAULT 0,
+  updated INT NOT NULL DEFAULT 0,
+  skipped INT NOT NULL DEFAULT 0,
+  duration_ms INT NOT NULL DEFAULT 0,
+  message VARCHAR(500) NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_hr_sync_logs_task (task),
+  KEY idx_hr_sync_logs_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hr_sync_skips (
+  work_day DATE NOT NULL,
+  reason VARCHAR(255) NOT NULL DEFAULT '',
+  attempts INT NOT NULL DEFAULT 0,
+  first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at DATETIME NULL,
+  PRIMARY KEY (work_day),
+  KEY idx_hr_sync_skips_resolved (resolved_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ops_reminders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  business_key VARCHAR(160) NOT NULL DEFAULT '',
+  source VARCHAR(32) NOT NULL DEFAULT '',
+  category VARCHAR(24) NOT NULL DEFAULT 'todo',
+  title VARCHAR(255) NOT NULL DEFAULT '',
+  type_label VARCHAR(64) NOT NULL DEFAULT '',
+  status VARCHAR(48) NOT NULL DEFAULT '',
+  status_label VARCHAR(64) NOT NULL DEFAULT '',
+  deadline_at DATETIME NULL,
+  begin_at DATETIME NULL,
+  overdue TINYINT(1) NOT NULL DEFAULT 0,
+  overdue_days INT NOT NULL DEFAULT 0,
+  shop_id VARCHAR(32) NOT NULL DEFAULT '',
+  jump_url VARCHAR(500) NOT NULL DEFAULT '',
+  action_key VARCHAR(64) NOT NULL DEFAULT '',
+  detail_json TEXT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  first_seen_at DATETIME NOT NULL,
+  last_seen_at DATETIME NOT NULL,
+  resolved_at DATETIME NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ops_reminders_key (business_key),
+  KEY idx_ops_reminders_active (is_active, overdue, deadline_at),
+  KEY idx_ops_reminders_source (source),
+  KEY idx_ops_reminders_category (category),
+  KEY idx_ops_reminders_resolved (resolved_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ops_diagnostic_reports (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  business_key VARCHAR(160) NOT NULL DEFAULT '',
+  shop_id VARCHAR(32) NOT NULL DEFAULT '',
+  period_start DATE NOT NULL,
+  period_end DATE NOT NULL,
+  score DECIMAL(8,2) NULL,
+  level VARCHAR(24) NOT NULL DEFAULT '',
+  level_label VARCHAR(32) NOT NULL DEFAULT '',
+  report_json TEXT NULL,
+  first_seen_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ops_diag_key (business_key),
+  KEY idx_ops_diag_period (period_start),
+  KEY idx_ops_diag_shop (shop_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ops_sync_state (
+  task VARCHAR(24) NOT NULL DEFAULT '',
+  last_started_at DATETIME NULL,
+  last_finished_at DATETIME NULL,
+  last_success_at DATETIME NULL,
+  last_error TEXT NULL,
+  last_duration_ms INT NOT NULL DEFAULT 0,
+  last_fetched INT NOT NULL DEFAULT 0,
+  last_upserted INT NOT NULL DEFAULT 0,
+  last_resolved INT NOT NULL DEFAULT 0,
+  last_detail TEXT NULL,
+  PRIMARY KEY (task)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ops_sync_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  task VARCHAR(24) NOT NULL DEFAULT '',
+  ok TINYINT(1) NOT NULL DEFAULT 1,
+  message VARCHAR(500) NOT NULL DEFAULT '',
+  detail TEXT NULL,
+  duration_ms INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_ops_sync_logs_task (task),
+  KEY idx_ops_sync_logs_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ops_sync_config (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  interval_sec INT NOT NULL DEFAULT 900,
+  account_enc TEXT NULL,
+  password_enc TEXT NULL,
+  last_verify_at DATETIME NULL,
+  last_verify_ok TINYINT(1) NOT NULL DEFAULT 0,
+  last_verify_message VARCHAR(500) NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO ops_sync_config (id, enabled, interval_sec) VALUES (1, 1, 900);
+
+CREATE TABLE IF NOT EXISTS ops_feishu_config (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  enabled TINYINT(1) NOT NULL DEFAULT 0,
+  webhook_enc TEXT NULL,
+  window_start VARCHAR(5) NOT NULL DEFAULT '09:00',
+  window_end VARCHAR(5) NOT NULL DEFAULT '21:00',
+  last_test_at DATETIME NULL,
+  last_test_ok TINYINT(1) NOT NULL DEFAULT 0,
+  last_test_message VARCHAR(500) NOT NULL DEFAULT '',
+  last_error VARCHAR(500) NOT NULL DEFAULT '',
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by VARCHAR(40) NOT NULL DEFAULT '',
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO ops_feishu_config (id, enabled, window_start, window_end) VALUES (1, 0, '09:00', '21:00');
+
 
 

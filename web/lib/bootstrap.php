@@ -255,6 +255,30 @@ function now_dt()
     return date('Y-m-d H:i:s');
 }
 
+/* ---------------- 计划任务（cron.php）运行标记 ----------------
+ * cron.php 每次执行会写入标记；前端惰性触发发现计划任务刚跑过时自动跳过，
+ * 避免同一批通知被 cron 与页面访问重复扫描。真正的重复发送仍由
+ * webhook_push_logs.dedupe_key 唯一键兜底。
+ */
+function cron_marker_file()
+{
+    return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'store_cron_last_' . md5(APP_ROOT) . '.txt';
+}
+
+function cron_mark_run()
+{
+    @file_put_contents(cron_marker_file(), (string)time(), LOCK_EX);
+}
+
+function cron_ran_within($seconds = 90)
+{
+    if (defined('CRON_RUNNING')) return false;
+    $file = cron_marker_file();
+    if (!is_file($file)) return false;
+    $t = (int)@file_get_contents($file);
+    return $t > 0 && (time() - $t) <= max(1, (int)$seconds);
+}
+
 function today_d()
 {
     return date('Y-m-d');
@@ -420,6 +444,23 @@ function default_settings()
             'maxRetries' => 3,
             'events' => array('taskDueSoon' => true, 'noticePublished' => true)
         ),
+        /* 飞书推送：按类型独立配置；configured=false 时沿用 feishuWebhook 旧配置 */
+        'feishuPush' => array(
+            'configured' => false,
+            'opsMerged' => false,
+            'types' => array(
+                'taskDueSoon' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '', 'windowEnd' => '', 'template' => ''),
+                'noticePublished' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '', 'windowEnd' => '', 'template' => ''),
+                'reminderOverdue' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '', 'windowEnd' => '', 'template' => ''),
+                'expiryDue' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '', 'windowEnd' => '', 'template' => ''),
+                'expiryDaily' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '', 'windowEnd' => '', 'template' => ''),
+                'opsDue24h' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '09:00', 'windowEnd' => '21:00', 'template' => ''),
+                'opsDue12h' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '09:00', 'windowEnd' => '21:00', 'template' => ''),
+                'opsDue3h' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '09:00', 'windowEnd' => '21:00', 'template' => ''),
+                'opsDue1h' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '09:00', 'windowEnd' => '21:00', 'template' => ''),
+                'opsOverdue' => array('enabled' => false, 'targetType' => 'group', 'webhookUrl' => '', 'pushHour' => '', 'windowStart' => '09:00', 'windowEnd' => '21:00', 'template' => '')
+            )
+        ),
         'personalWebhook' => array(
             'enabled' => false,
             'url' => '',
@@ -439,12 +480,44 @@ function default_settings()
         'shiftReminder' => '',
         'siteTitle' => '塔斯汀门店人员管理系统',
         'noticeText' => "一、处理目的：本页信息仅用于门店人事管理、排班与薪资发放，不用于其他用途，不向第三方提供。\n二、信息范围：姓名、性别、身份证号、出生日期、手机号、现居住地址、岗位、用工性质、入职日期、紧急联系人、身份证与健康证影像、白底一寸照。\n三、保存期限：在职期间长期保存，离职后保存 24 个月，到期归档并删除证件影像与住址。\n四、可见人员：你本人与门店管理组（店长、店助、值班经理）。其他员工无法查看。\n五、你的权利：可随时查看本人全部信息、申请更正信息，离职后可联系店长申请删除历史档案。",
-        'brandColor' => '#C8102E'
+        'brandColor' => '#C8102E',
+        /* 播报设置（仅超管）：浏览器 / 开发板渠道、音色参数、内容模板与静默时段 */
+        'broadcast' => array(
+            'enabled' => true,
+            'channelBrowser' => true,
+            'channelDevboard' => false,
+            'devboardEndpoint' => '',
+            'voiceRate' => 1,
+            'voiceVolume' => 1,
+            'voiceName' => '',
+            'voiceURI' => '',
+            'voiceLang' => 'zh-CN',
+            'beepEnabled' => true,
+            'repeat' => 1,
+            'intervalSec' => 2,
+            'silentStart' => '22:00',
+            'silentEnd' => '08:00',
+            'types' => array(
+                'order_meituan_online' => array('enabled' => true, 'template' => '美团在线点新订单，单号{orderNo}，金额{amount}元'),
+                'order_meituan_pickup' => array('enabled' => true, 'template' => '美团到店自取订单，取餐号{no}，金额{amount}元'),
+                'order_miniapp' => array('enabled' => true, 'template' => '小程序新订单，单号{orderNo}，金额{amount}元'),
+                'ops_due_1h' => array('enabled' => true, 'template' => '运营通任务提醒，{taskName}，剩余{remain}，请尽快完成')
+            )
+        )
     );
 }
 
 function app_public_url($path)
 {
+    $configured = '';
+    try {
+        $cfg = app_config();
+        $configured = isset($cfg['app']['public_url']) ? trim((string)$cfg['app']['public_url']) : '';
+    } catch (Throwable $e) {
+        $configured = '';
+    }
+    if ($configured !== '') return rtrim($configured, '/') . '/' . ltrim((string)$path, '/');
+
     $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
     $host = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : 'localhost';
@@ -459,6 +532,8 @@ function settings_data()
     $base = default_settings();
     if (!$row) return $base;
     $saved = json_field($row['settings_json'], array());
+    /* 飞书账号登录功能已移除，忽略历史残留配置，避免凭证继续出现在接口响应中 */
+    unset($saved['feishuLogin']);
     return array_merge($base, $saved);
 }
 
@@ -602,6 +677,7 @@ function staff_out($r)
         'birth' => $r['birth'] ? $r['birth'] : '',
         'phone' => $r['phone'],
         'address' => $r['address'],
+        'dorm' => isset($r['dorm']) ? (int)$r['dorm'] : 0,
         'position' => normalize_position($r['position']),
         'employmentType' => $r['employment_type'],
         'hireDate' => $r['hire_date'] ? $r['hire_date'] : '',

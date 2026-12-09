@@ -252,6 +252,957 @@ function task_children($parentId)
     return $st->fetchAll();
 }
 
+/* ---------------- 任务检查题库 ---------------- */
+
+/* 迁移未执行时静默降级，避免旧库直接报错 */
+function task_checklist_tables_ready()
+{
+    static $ready = null;
+    if ($ready !== null) return $ready;
+    try {
+        db()->query('SELECT 1 FROM task_subcategories LIMIT 1');
+        db()->query('SELECT 1 FROM task_check_items LIMIT 1');
+        db()->query('SELECT 1 FROM task_check_answers LIMIT 1');
+        $ready = true;
+    } catch (Exception $e) {
+        $ready = false;
+    }
+    return $ready;
+}
+
+/* 判断新增列是否已随迁移执行，未执行时静默降级，避免旧库报错 */
+function task_db_has_column($table, $column)
+{
+    static $cache = array();
+    $key = $table . '.' . $column;
+    if (isset($cache[$key])) return $cache[$key];
+    try {
+        $st = db()->query('SHOW COLUMNS FROM `' . $table . '` LIKE ' . db()->quote($column));
+        $cache[$key] = (bool)$st->fetch();
+    } catch (Exception $e) {
+        $cache[$key] = false;
+    }
+    return $cache[$key];
+}
+
+function task_checklist_enabled($templateId)
+{
+    if (!task_checklist_tables_ready()) return false;
+    $st = db()->prepare("SELECT COUNT(*) FROM task_check_items WHERE template_id = ? AND status = 'enabled'");
+    $st->execute(array((string)$templateId));
+    return (int)$st->fetchColumn() > 0;
+}
+
+/* 只要有一道题要求拍照，整条任务就按「需返图」处理 */
+function task_checklist_requires_photo($templateId)
+{
+    if (!task_checklist_tables_ready()) return false;
+    $st = db()->prepare("SELECT COUNT(*) FROM task_check_items WHERE template_id = ? AND status = 'enabled' AND requires_photo = 1");
+    $st->execute(array((string)$templateId));
+    return (int)$st->fetchColumn() > 0;
+}
+
+function task_checklist_json_images($raw)
+{
+    if ($raw === null || $raw === '') return array();
+    return array_values(json_field($raw, array()));
+}
+
+/* 员工端 / 后台共用的题库结构；只返回启用中的子分类与题目 */
+function task_checklist_config($templateId)
+{
+    $out = array('subcategories' => array(), 'itemCount' => 0);
+    if (!task_checklist_tables_ready()) return $out;
+    $tplId = (string)$templateId;
+    $st = db()->prepare("SELECT id, name, sort_order FROM task_subcategories WHERE template_id = ? AND status = 'enabled' ORDER BY sort_order ASC, id ASC");
+    $st->execute(array($tplId));
+    $subs = $st->fetchAll();
+    if (!$subs) return $out;
+
+    $index = array();
+    foreach ($subs as $s) {
+        $index[(string)$s['id']] = count($out['subcategories']);
+        $out['subcategories'][] = array(
+            'id' => (string)$s['id'],
+            'name' => $s['name'],
+            'sortOrder' => (int)$s['sort_order'],
+            'items' => array()
+        );
+    }
+    $ph = implode(',', array_fill(0, count($index), '?'));
+    $args = array_merge(array($tplId), array_keys($index));
+    $linkCol = task_db_has_column('task_check_items', 'link_url') ? 'link_url' : "'' AS link_url";
+    $st = db()->prepare("SELECT id, subcategory_id, title, description, $linkCol, requires_photo, sample_images_json, sort_order
+        FROM task_check_items
+        WHERE template_id = ? AND status = 'enabled' AND subcategory_id IN ($ph)
+        ORDER BY sort_order ASC, id ASC");
+    $st->execute($args);
+    foreach ($st->fetchAll() as $r) {
+        $idx = isset($index[(string)$r['subcategory_id']]) ? $index[(string)$r['subcategory_id']] : -1;
+        if ($idx < 0) continue;
+        $out['subcategories'][$idx]['items'][] = array(
+            'id' => (string)$r['id'],
+            'title' => $r['title'],
+            'description' => isset($r['description']) ? (string)$r['description'] : '',
+            'linkUrl' => isset($r['link_url']) ? (string)$r['link_url'] : '',
+            'requiresPhoto' => !empty($r['requires_photo']),
+            'sampleImages' => task_checklist_json_images(isset($r['sample_images_json']) ? $r['sample_images_json'] : ''),
+            'sortOrder' => (int)$r['sort_order']
+        );
+        $out['itemCount']++;
+    }
+    /* 没有题目的空子分类不展示 */
+    $clean = array();
+    foreach ($out['subcategories'] as $s) {
+        if (!empty($s['items'])) $clean[] = $s;
+    }
+    $out['subcategories'] = $clean;
+    return $out;
+}
+
+/* 某员工在某期任务上的作答（草稿 + 已提交） */
+function task_checklist_answers($instanceId, $staffId)
+{
+    $out = array();
+    if (!task_checklist_tables_ready()) return $out;
+    $st = db()->prepare("SELECT item_id, result, photos_json, note, status FROM task_check_answers WHERE instance_id = ? AND staff_id = ?");
+    $st->execute(array((int)$instanceId, (string)$staffId));
+    foreach ($st->fetchAll() as $r) {
+        $out[(string)$r['item_id']] = array(
+            'result' => $r['result'] === null ? '' : (string)$r['result'],
+            'photos' => task_checklist_json_images($r['photos_json']),
+            'note' => isset($r['note']) ? (string)$r['note'] : '',
+            'status' => (string)$r['status']
+        );
+    }
+    return $out;
+}
+
+/* 员工在本期任务下全部作答照片（含草稿），提交时合并到任务返图 */
+function task_checklist_photos($instanceId, $staffId)
+{
+    $out = array();
+    if (!task_checklist_tables_ready()) return $out;
+    $st = db()->prepare("SELECT photos_json FROM task_check_answers WHERE instance_id = ? AND staff_id = ?");
+    $st->execute(array((int)$instanceId, (string)$staffId));
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+        foreach (task_checklist_json_images($raw) as $k) {
+            if (!in_array($k, $out, true)) $out[] = $k;
+        }
+    }
+    return $out;
+}
+
+function task_checklist_mark_submitted($instanceId, $staffId)
+{
+    if (!task_checklist_tables_ready()) return;
+    $st = db()->prepare("UPDATE task_check_answers SET status = 'submitted', submitted_at = ?, updated_at = ? WHERE instance_id = ? AND staff_id = ? AND status = 'draft'");
+    $st->execute(array(now_dt(), now_dt(), (int)$instanceId, (string)$staffId));
+}
+
+/* 提交前校验：本人负责的题目是否全部完成（拍照题需有图，非拍照题需选合格） */
+function task_checklist_remaining_items($instanceId, $staffId, $templateId)
+{
+    $empty = array('remaining' => 0, 'itemCount' => 0, 'answered' => 0);
+    if (!task_checklist_tables_ready() || !task_checklist_enabled($templateId)) return $empty;
+
+    /* 有子分类分配时，只校验分给本人的子分类 */
+    $mySubIds = null;
+    if (task_check_assignments_ready()) {
+        $rows = task_check_assignment_rows($instanceId);
+        if ($rows) {
+            $mySubIds = array();
+            foreach ($rows as $a) {
+                if ($a['staffId'] === (string)$staffId) $mySubIds[] = $a['subcategoryId'];
+            }
+            if (!$mySubIds) return $empty;
+        }
+    }
+
+    $cfg = task_checklist_config($templateId);
+    $photoItems = array();
+    $itemIds = array();
+    foreach ($cfg['subcategories'] as $sub) {
+        if ($mySubIds !== null && !in_array((string)$sub['id'], $mySubIds, true)) continue;
+        foreach ($sub['items'] as $it) {
+            $iid = (string)$it['id'];
+            $itemIds[$iid] = true;
+            if (!empty($it['requiresPhoto'])) $photoItems[$iid] = true;
+        }
+    }
+    if (!$itemIds) return $empty;
+
+    $ph = implode(',', array_fill(0, count($itemIds), '?'));
+    $args = array_merge(array((int)$instanceId, (string)$staffId), array_keys($itemIds));
+    $st = db()->prepare("SELECT item_id, result, photos_json FROM task_check_answers WHERE instance_id = ? AND staff_id = ? AND item_id IN ($ph)");
+    $st->execute($args);
+    $done = array();
+    foreach ($st->fetchAll() as $r) {
+        $iid = (string)$r['item_id'];
+        if (isset($photoItems[$iid])) {
+            if (task_checklist_json_images($r['photos_json'])) $done[$iid] = true;
+        } elseif ($r['result'] === 'pass') {
+            $done[$iid] = true;
+        }
+    }
+    return array(
+        'remaining' => count($itemIds) - count($done),
+        'itemCount' => count($itemIds),
+        'answered' => count($done)
+    );
+}
+
+function task_checklist_ensure_complete($instanceId, $staffId, $templateId)
+{
+    $r = task_checklist_remaining_items($instanceId, $staffId, $templateId);
+    if ($r['remaining'] > 0) {
+        throw new ApiException('还剩 ' . $r['remaining'] . ' 项未完成，请全部完成后提交', 'INCOMPLETE', 400);
+    }
+}
+
+/* 后台审核查看：按题目汇总全部员工的已提交作答 */
+function task_checklist_review_rows($instanceId)
+{
+    $out = array();
+    if (!task_checklist_tables_ready()) return $out;
+    $linkCol = task_db_has_column('task_check_items', 'link_url') ? 'i.link_url' : "'' AS link_url";
+    $st = db()->prepare("SELECT a.result, a.photos_json, a.status, a.submitted_at, a.staff_id, st.name AS staff_name,
+            i.title, i.description, $linkCol, i.requires_photo, i.subcategory_id, s.name AS subcategory_name
+        FROM task_check_answers a
+        INNER JOIN task_check_items i ON i.id = a.item_id
+        LEFT JOIN task_subcategories s ON s.id = i.subcategory_id
+        LEFT JOIN staff st ON st.id = a.staff_id
+        WHERE a.instance_id = ? AND a.status = 'submitted'
+        ORDER BY s.sort_order ASC, s.id ASC, i.sort_order ASC, i.id ASC, a.staff_id ASC");
+    $st->execute(array((int)$instanceId));
+
+    /* 有子分类分配时，只展示当前分配关系内的作答，避免改派后旧答主混入 */
+    $assign = array();
+    if (task_check_assignments_ready()) {
+        foreach (task_check_assignment_rows($instanceId) as $a) {
+            $assign[$a['staffId'] . '|' . $a['subcategoryId']] = true;
+        }
+    }
+
+    foreach ($st->fetchAll() as $r) {
+        if ($assign && !isset($assign[(string)$r['staff_id'] . '|' . (string)$r['subcategory_id']])) continue;
+        $out[] = array(
+            'subcategoryName' => isset($r['subcategory_name']) ? (string)$r['subcategory_name'] : '',
+            'itemTitle' => (string)$r['title'],
+            'itemDescription' => isset($r['description']) ? (string)$r['description'] : '',
+            'linkUrl' => isset($r['link_url']) ? (string)$r['link_url'] : '',
+            'requiresPhoto' => !empty($r['requires_photo']),
+            'result' => $r['result'] === null ? '' : (string)$r['result'],
+            'photos' => task_checklist_json_images($r['photos_json']),
+            'staffId' => (string)$r['staff_id'],
+            'staffName' => isset($r['staff_name']) ? (string)$r['staff_name'] : '',
+            'submittedAt' => isset($r['submitted_at']) ? iso($r['submitted_at']) : ''
+        );
+    }
+    return $out;
+}
+
+/* 员工任务列表：按实例批量附加题库摘要；有子分类分配时只统计分给本人的子分类 */
+function task_checklist_summary_map($rows, $staffId)
+{
+    $out = array('instances' => array());
+    if (!task_checklist_tables_ready() || !$rows) return $out;
+    $tplIds = array();
+    $insIds = array();
+    foreach ($rows as $r) {
+        $tplIds[(string)$r['template_id']] = true;
+        $insIds[(int)$r['id']] = true;
+    }
+    if (!$tplIds || !$insIds) return $out;
+    $tplList = array_keys($tplIds);
+    $insList = array_keys($insIds);
+
+    $ph = implode(',', array_fill(0, count($tplList), '?'));
+    $st = db()->prepare("SELECT s.template_id, s.id AS sub_id, s.name AS sub_name, i.id AS item_id
+        FROM task_subcategories s
+        INNER JOIN task_check_items i ON i.subcategory_id = s.id AND i.status = 'enabled'
+        WHERE s.status = 'enabled' AND s.template_id IN ($ph)
+        ORDER BY s.sort_order ASC, s.id ASC, i.sort_order ASC, i.id ASC");
+    $st->execute($tplList);
+    $subsByTpl = array();
+    foreach ($st->fetchAll() as $r) {
+        $tid = (string)$r['template_id'];
+        $sid = (string)$r['sub_id'];
+        if (!isset($subsByTpl[$tid][$sid])) {
+            $subsByTpl[$tid][$sid] = array('id' => $sid, 'name' => $r['sub_name'], 'itemIds' => array());
+        }
+        if (!empty($r['item_id'])) $subsByTpl[$tid][$sid]['itemIds'][] = (string)$r['item_id'];
+    }
+    if (!$subsByTpl) return $out;
+
+    /* 分配关系：instance_id -> staff_id -> subcategory_id -> status */
+    $assignByIns = array();
+    if (task_check_assignments_ready()) {
+        $ph2 = implode(',', array_fill(0, count($insList), '?'));
+        $st = db()->prepare("SELECT instance_id, subcategory_id, staff_id, status FROM task_check_assignments WHERE instance_id IN ($ph2)");
+        $st->execute($insList);
+        foreach ($st->fetchAll() as $r) {
+            $iid = (int)$r['instance_id'];
+            if (!isset($assignByIns[$iid])) $assignByIns[$iid] = array();
+            $sid = (string)$r['staff_id'];
+            if (!isset($assignByIns[$iid][$sid])) $assignByIns[$iid][$sid] = array();
+            $assignByIns[$iid][$sid][(string)$r['subcategory_id']] = (string)$r['status'];
+        }
+    }
+
+    /* 本人已作答的题目 */
+    $ph3 = implode(',', array_fill(0, count($insList), '?'));
+    $args = array_merge(array((string)$staffId), $insList);
+    $st = db()->prepare("SELECT instance_id, item_id FROM task_check_answers WHERE staff_id = ? AND instance_id IN ($ph3)");
+    $st->execute($args);
+    $answerByIns = array();
+    foreach ($st->fetchAll() as $r) {
+        $answerByIns[(int)$r['instance_id']][(string)$r['item_id']] = true;
+    }
+
+    foreach ($rows as $r) {
+        $iid = (int)$r['id'];
+        $tid = (string)$r['template_id'];
+        if (empty($subsByTpl[$tid])) continue;
+
+        $assign = isset($assignByIns[$iid]) ? $assignByIns[$iid] : null;
+        $mySubIds = null;
+        $myDone = false;
+        if ($assign !== null) {
+            $myStatus = isset($assign[(string)$staffId]) ? $assign[(string)$staffId] : array();
+            $mySubIds = array_keys($myStatus);
+            if ($mySubIds) {
+                $myDone = true;
+                foreach ($myStatus as $status) {
+                    if ($status !== 'submitted') { $myDone = false; break; }
+                }
+            }
+        }
+
+        $allSubs = $subsByTpl[$tid];
+        if ($mySubIds !== null) {
+            $allowed = array_values(array_intersect(array_keys($allSubs), $mySubIds));
+        } else {
+            $allowed = array_keys($allSubs);
+        }
+
+        $subList = array();
+        $itemCount = 0;
+        $answered = 0;
+        foreach ($allowed as $sid) {
+            if (!isset($allSubs[$sid])) continue;
+            $sub = $allSubs[$sid];
+            $n = count($sub['itemIds']);
+            $itemCount += $n;
+            foreach ($sub['itemIds'] as $itemId) {
+                if (isset($answerByIns[$iid][$itemId])) $answered++;
+            }
+            $subList[] = array('id' => $sub['id'], 'name' => $sub['name'], 'itemCount' => $n);
+        }
+        if (!$subList) continue;
+
+        $out['instances'][$iid] = array(
+            'subcategories' => $subList,
+            'itemCount' => $itemCount,
+            'answeredCount' => min($answered, $itemCount),
+            'unfinishedCount' => max(0, $itemCount - $answered),
+            'hasAssignments' => $assign !== null,
+            'assignedToMe' => $assign === null ? true : count($mySubIds) > 0,
+            'myAssignmentsDone' => $assign === null ? false : $myDone
+        );
+    }
+    return $out;
+}
+
+function task_checklist_attach(&$item, $map)
+{
+    $iid = isset($item['id']) ? (int)$item['id'] : 0;
+    if ($iid <= 0 || !isset($map['instances'][$iid])) return;
+    $item['checklist'] = $map['instances'][$iid];
+}
+
+function task_checklist_next_subcategory_id()
+{
+    $max = 0;
+    foreach (db()->query('SELECT id FROM task_subcategories')->fetchAll(PDO::FETCH_COLUMN) as $id) {
+        if (preg_match('/^TS-(\d+)$/', $id, $m)) $max = max($max, (int)$m[1]);
+    }
+    return 'TS-' . str_pad((string)($max + 1), 4, '0', STR_PAD_LEFT);
+}
+
+function task_checklist_next_item_id()
+{
+    $max = 0;
+    foreach (db()->query('SELECT id FROM task_check_items')->fetchAll(PDO::FETCH_COLUMN) as $id) {
+        if (preg_match('/^TI-(\d+)$/', $id, $m)) $max = max($max, (int)$m[1]);
+    }
+    return 'TI-' . str_pad((string)($max + 1), 4, '0', STR_PAD_LEFT);
+}
+
+/* 新建任务时关联已有题库：把源任务的启用子分类与题目复制到新任务 */
+function task_checklist_copy_bank($sourceId, $targetId)
+{
+    if (!task_checklist_tables_ready()) return 0;
+    $sourceId = (string)$sourceId;
+    $targetId = (string)$targetId;
+    if ($sourceId === '' || $targetId === '' || $sourceId === $targetId) return 0;
+
+    $st = db()->prepare("SELECT id, name FROM task_subcategories WHERE template_id = ? AND status = 'enabled' ORDER BY sort_order ASC, id ASC");
+    $st->execute(array($sourceId));
+    $subs = $st->fetchAll();
+    if (!$subs) return 0;
+
+    $hasLink = task_db_has_column('task_check_items', 'link_url');
+    $itemCols = 'id, subcategory_id, title, description, ' . ($hasLink ? 'link_url, ' : '') . 'requires_photo, sample_images_json, sort_order';
+    $itemSt = db()->prepare("SELECT $itemCols FROM task_check_items WHERE template_id = ? AND subcategory_id = ? AND status = 'enabled' ORDER BY sort_order ASC, id ASC");
+    $subIns = db()->prepare("INSERT INTO task_subcategories (id, template_id, name, sort_order, status, created_at, updated_at) VALUES (?,?,?,?, 'enabled', ?, ?)");
+    if ($hasLink) {
+        $itemIns = db()->prepare("INSERT INTO task_check_items (id, template_id, subcategory_id, title, description, link_url, requires_photo, sample_images_json, sort_order, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?, 'enabled', ?, ?)");
+    } else {
+        $itemIns = db()->prepare("INSERT INTO task_check_items (id, template_id, subcategory_id, title, description, requires_photo, sample_images_json, sort_order, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?, 'enabled', ?, ?)");
+    }
+
+    $db = db();
+    $ownTx = !$db->inTransaction();
+    if ($ownTx) $db->beginTransaction();
+    $copied = 0;
+    try {
+        foreach ($subs as $si => $sub) {
+            $newSubId = task_checklist_next_subcategory_id();
+            $subIns->execute(array($newSubId, $targetId, $sub['name'], $si, now_dt(), now_dt()));
+            $itemSt->execute(array($sourceId, $sub['id']));
+            foreach ($itemSt->fetchAll() as $ii => $it) {
+                $newItemId = task_checklist_next_item_id();
+                if ($hasLink) {
+                    $itemIns->execute(array(
+                        $newItemId, $targetId, $newSubId, $it['title'],
+                        isset($it['description']) && $it['description'] !== '' ? $it['description'] : null,
+                        isset($it['link_url']) ? (string)$it['link_url'] : '',
+                        !empty($it['requires_photo']) ? 1 : 0,
+                        isset($it['sample_images_json']) ? $it['sample_images_json'] : null,
+                        $ii, now_dt(), now_dt()
+                    ));
+                } else {
+                    $itemIns->execute(array(
+                        $newItemId, $targetId, $newSubId, $it['title'],
+                        isset($it['description']) && $it['description'] !== '' ? $it['description'] : null,
+                        !empty($it['requires_photo']) ? 1 : 0,
+                        isset($it['sample_images_json']) ? $it['sample_images_json'] : null,
+                        $ii, now_dt(), now_dt()
+                    ));
+                }
+                $copied++;
+            }
+        }
+        if ($ownTx) $db->commit();
+    } catch (Exception $e) {
+        if ($ownTx && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    return $copied;
+}
+
+/* ---------------- 子分类分配 ---------------- */
+
+function task_check_assignments_ready()
+{
+    static $ready = null;
+    if ($ready !== null) return $ready;
+    try {
+        db()->query('SELECT 1 FROM task_check_assignments LIMIT 1');
+        $ready = true;
+    } catch (Exception $e) {
+        $ready = false;
+    }
+    return $ready;
+}
+
+/* 某期任务的全部子分类分配（含员工与子分类名称） */
+function task_check_assignment_rows($instanceId)
+{
+    $out = array();
+    if (!task_check_assignments_ready()) return $out;
+    $reviewCols = task_db_has_column('task_check_assignments', 'review_status')
+        ? 'a.review_status, a.reviewed_by, a.reviewed_at, a.review_note,'
+        : "'' AS review_status, '' AS reviewed_by, NULL AS reviewed_at, '' AS review_note,";
+    $st = db()->prepare("SELECT a.id, a.instance_id, a.subcategory_id, a.staff_id, a.status, a.submitted_at,
+            $reviewCols
+            s.name AS subcategory_name, s.sort_order AS sub_sort, st.name AS staff_name, st.nickname AS staff_nickname
+        FROM task_check_assignments a
+        INNER JOIN task_subcategories s ON s.id = a.subcategory_id
+        LEFT JOIN staff st ON st.id = a.staff_id
+        WHERE a.instance_id = ?
+        ORDER BY s.sort_order ASC, s.id ASC, a.staff_id ASC");
+    $st->execute(array((int)$instanceId));
+    foreach ($st->fetchAll() as $r) {
+        $out[] = array(
+            'id' => (int)$r['id'],
+            'subcategoryId' => (string)$r['subcategory_id'],
+            'subcategoryName' => (string)$r['subcategory_name'],
+            'staffId' => (string)$r['staff_id'],
+            'staffName' => display_name(isset($r['staff_name']) ? $r['staff_name'] : '', isset($r['staff_nickname']) ? $r['staff_nickname'] : ''),
+            'status' => (string)$r['status'],
+            'submittedAt' => isset($r['submitted_at']) ? iso($r['submitted_at']) : '',
+            'reviewStatus' => isset($r['review_status']) ? (string)$r['review_status'] : 'pending',
+            'reviewedBy' => isset($r['reviewed_by']) ? (string)$r['reviewed_by'] : '',
+            'reviewedAt' => isset($r['reviewed_at']) ? iso($r['reviewed_at']) : '',
+            'reviewNote' => isset($r['review_note']) ? (string)$r['review_note'] : ''
+        );
+    }
+    return $out;
+}
+
+/* 当前员工在某期任务下被分配的子分类 ID；空数组表示无分配（或未执行迁移） */
+function task_check_assigned_sub_ids($instanceId, $staffId)
+{
+    $out = array();
+    if (!task_check_assignments_ready()) return $out;
+    $st = db()->prepare('SELECT subcategory_id FROM task_check_assignments WHERE instance_id = ? AND staff_id = ?');
+    $st->execute(array((int)$instanceId, (string)$staffId));
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $sid) $out[] = (string)$sid;
+    return $out;
+}
+
+/* 当前员工在该期任务下的分配是否已提交 */
+function task_check_assignment_submitted($instanceId, $staffId)
+{
+    if (!task_check_assignments_ready()) return false;
+    $st = db()->prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS done
+        FROM task_check_assignments WHERE instance_id = ? AND staff_id = ?");
+    $st->execute(array((int)$instanceId, (string)$staffId));
+    $r = $st->fetch();
+    if (!$r || (int)$r['total'] === 0) return false;
+    return (int)$r['done'] === (int)$r['total'];
+}
+
+function task_check_mark_assignment_submitted($instanceId, $staffId)
+{
+    if (!task_check_assignments_ready()) return;
+    $resetReview = task_db_has_column('task_check_assignments', 'review_status')
+        ? ", review_status = 'pending', reviewed_by = '', reviewed_at = NULL, review_note = ''"
+        : '';
+    $st = db()->prepare("UPDATE task_check_assignments SET status = 'submitted', submitted_at = ?, updated_at = ?$resetReview
+        WHERE instance_id = ? AND staff_id = ? AND status = 'assigned'");
+    $st->execute(array(now_dt(), now_dt(), (int)$instanceId, (string)$staffId));
+}
+
+function task_check_remaining_assignments($instanceId)
+{
+    if (!task_check_assignments_ready()) return 0;
+    $st = db()->prepare("SELECT COUNT(*) FROM task_check_assignments WHERE instance_id = ? AND status <> 'submitted'");
+    $st->execute(array((int)$instanceId));
+    return (int)$st->fetchColumn();
+}
+
+/* 全部已提交答案的照片（按子分类分配时用于合并任务返图） */
+function task_check_assignment_photos($instanceId)
+{
+    $out = array();
+    if (!task_checklist_tables_ready()) return $out;
+    $st = db()->prepare("SELECT photos_json FROM task_check_answers WHERE instance_id = ? AND status = 'submitted'");
+    $st->execute(array((int)$instanceId));
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+        foreach (task_checklist_json_images($raw) as $k) {
+            if (!in_array($k, $out, true)) $out[] = $k;
+        }
+    }
+    return $out;
+}
+
+/* 后台查看：子分类分配 + 完成情况 */
+function task_check_assignment_progress_rows($instanceId)
+{
+    $out = array();
+    if (!task_check_assignments_ready()) return $out;
+    $reviewCols = task_db_has_column('task_check_assignments', 'review_status')
+        ? 'a.review_status, a.reviewed_by, a.reviewed_at, a.review_note,'
+        : "'' AS review_status, '' AS reviewed_by, NULL AS reviewed_at, '' AS review_note,";
+    $st = db()->prepare("SELECT a.subcategory_id, a.staff_id, a.status, a.submitted_at,
+            $reviewCols
+            s.name AS subcategory_name, s.sort_order AS sub_sort, st.name AS staff_name, st.nickname AS staff_nickname,
+            (SELECT COUNT(*) FROM task_check_items i WHERE i.subcategory_id = a.subcategory_id AND i.status = 'enabled') AS item_count,
+            (SELECT COUNT(*) FROM task_check_answers ans
+                INNER JOIN task_check_items i2 ON i2.id = ans.item_id
+                WHERE ans.instance_id = a.instance_id AND ans.staff_id = a.staff_id
+                  AND i2.subcategory_id = a.subcategory_id AND i2.status = 'enabled') AS answered_count
+        FROM task_check_assignments a
+        INNER JOIN task_subcategories s ON s.id = a.subcategory_id
+        LEFT JOIN staff st ON st.id = a.staff_id
+        WHERE a.instance_id = ?
+        ORDER BY s.sort_order ASC, s.id ASC");
+    $st->execute(array((int)$instanceId));
+    foreach ($st->fetchAll() as $r) {
+        $total = (int)$r['item_count'];
+        $answered = (int)$r['answered_count'];
+        $out[] = array(
+            'subcategoryId' => (string)$r['subcategory_id'],
+            'subcategoryName' => (string)$r['subcategory_name'],
+            'staffId' => (string)$r['staff_id'],
+            'staffName' => display_name(isset($r['staff_name']) ? $r['staff_name'] : '', isset($r['staff_nickname']) ? $r['staff_nickname'] : ''),
+            'status' => (string)$r['status'],
+            'submittedAt' => isset($r['submitted_at']) ? iso($r['submitted_at']) : '',
+            'reviewStatus' => isset($r['review_status']) ? (string)$r['review_status'] : 'pending',
+            'reviewedBy' => isset($r['reviewed_by']) ? (string)$r['reviewed_by'] : '',
+            'reviewedAt' => isset($r['reviewed_at']) ? iso($r['reviewed_at']) : '',
+            'reviewNote' => isset($r['review_note']) ? (string)$r['review_note'] : '',
+            'itemCount' => $total,
+            'answeredCount' => min($answered, $total),
+            'progressText' => $answered . '/' . $total
+        );
+    }
+    return $out;
+}
+
+
+
+/* 某次分配（员工 + 子分类）下的作答明细；审核时只看已提交答案 */
+function task_check_assignment_items($instanceId, $staffId, $subcategoryId, $answerStatus)
+{
+    $out = array();
+    if (!task_checklist_tables_ready()) return $out;
+    $linkCol = task_db_has_column('task_check_items', 'link_url') ? 'i.link_url' : "'' AS link_url";
+    $sql = "SELECT a.item_id, a.result, a.photos_json, a.status AS answer_status, a.submitted_at,
+            i.title, i.description, $linkCol, i.requires_photo
+        FROM task_check_answers a
+        INNER JOIN task_check_items i ON i.id = a.item_id
+        WHERE a.instance_id = ? AND a.staff_id = ? AND i.subcategory_id = ?";
+    $args = array((int)$instanceId, (string)$staffId, (string)$subcategoryId);
+    if ($answerStatus !== '') {
+        $sql .= ' AND a.status = ?';
+        $args[] = $answerStatus;
+    }
+    $sql .= ' ORDER BY i.sort_order ASC, i.id ASC';
+    $st = db()->prepare($sql);
+    $st->execute($args);
+    foreach ($st->fetchAll() as $r) {
+        $out[] = array(
+            'itemId' => (string)$r['item_id'],
+            'title' => (string)$r['title'],
+            'description' => isset($r['description']) ? (string)$r['description'] : '',
+            'linkUrl' => isset($r['link_url']) ? (string)$r['link_url'] : '',
+            'requiresPhoto' => !empty($r['requires_photo']),
+            'result' => $r['result'] === null ? '' : (string)$r['result'],
+            'photos' => task_checklist_json_images($r['photos_json']),
+            'submittedAt' => isset($r['submitted_at']) ? iso($r['submitted_at']) : ''
+        );
+    }
+    return $out;
+}
+
+/* 某期任务的子任务分配明细（含题目、照片、审核状态），供后台逐条审批 */
+function task_check_assignment_review_rows($instanceId)
+{
+    $rows = task_check_assignment_rows($instanceId);
+    foreach ($rows as $i => $r) {
+        $items = task_check_assignment_items($instanceId, $r['staffId'], $r['subcategoryId'], '');
+        $photos = array();
+        foreach ($items as $it) {
+            foreach ($it['photos'] as $k) {
+                if (!in_array($k, $photos, true)) $photos[] = $k;
+            }
+        }
+        $rows[$i]['items'] = $items;
+        $rows[$i]['photos'] = $photos;
+        $rows[$i]['itemCount'] = count($items);
+    }
+    return $rows;
+}
+
+/*
+ * 子任务逐条审核后回写整期任务状态：
+ * - 全部子任务已通过 → 整期 approved；
+ * - 有驳回或仍有未提交 → 整期 rejected / overdue（员工可在任务页重新处理）；
+ * - 其余（部分待审核）→ 保持 submitted。
+ */
+function task_check_sync_instance_review($instanceId, $reviewerName, $reviewerId)
+{
+    if (!task_check_assignments_ready()) return;
+    $st = db()->prepare('SELECT status, review_status, review_note FROM task_check_assignments WHERE instance_id = ?');
+    $st->execute(array((int)$instanceId));
+    $rows = $st->fetchAll();
+    if (!$rows) return;
+
+    $allApproved = true;
+    $allSubmitted = true;
+    $anyRejected = false;
+    $note = '';
+    foreach ($rows as $r) {
+        if ($r['review_status'] !== 'approved') $allApproved = false;
+        if ($r['status'] !== 'submitted') $allSubmitted = false;
+        if ($r['review_status'] === 'rejected') {
+            $anyRejected = true;
+            if ($note === '') $note = (string)$r['review_note'];
+        }
+    }
+
+    if ($allApproved) {
+        $up = db()->prepare("UPDATE task_instances SET status = 'approved', reviewed_by = ?, reviewer_id = ?, reviewed_at = ?, reject_reason = '', updated_at = ? WHERE id = ?");
+        $up->execute(array($reviewerName, $reviewerId, now_dt(), now_dt(), (int)$instanceId));
+        return;
+    }
+
+    if ($anyRejected || !$allSubmitted) {
+        $row = task_instance_by_id($instanceId);
+        $target = ($row && !empty($row['deadline_at']) && $row['deadline_at'] < now_dt()) ? 'overdue' : 'rejected';
+        $up = db()->prepare("UPDATE task_instances SET status = ?, reviewed_by = '', reviewer_id = NULL, reviewed_at = NULL, reject_reason = ?, updated_at = ? WHERE id = ?");
+        $up->execute(array($target, $note, now_dt(), (int)$instanceId));
+        return;
+    }
+
+    $up = db()->prepare("UPDATE task_instances SET status = 'submitted', reviewed_by = '', reviewer_id = NULL, reviewed_at = NULL, reject_reason = '', updated_at = ? WHERE id = ?");
+    $up->execute(array(now_dt(), (int)$instanceId));
+}
+
+/* 子任务审批：通过 / 驳回单条子分类分配 */
+function task_check_subtask_review_apply($acc, $in)
+{
+    if (!task_check_assignments_ready()) throw new ApiException('请先执行 20261209_task_item_link_subtask_review.sql 迁移');
+    if (!task_db_has_column('task_check_assignments', 'review_status')) {
+        throw new ApiException('请先执行 20261209_task_item_link_subtask_review.sql 迁移');
+    }
+    $id = (int)in_str($in, 'id', 20);
+    if ($id <= 0) $id = (int)in_str($in, 'assignmentId', 20);
+    $st = db()->prepare("SELECT a.*, s.name AS subcategory_name, st.name AS staff_name, st.nickname AS staff_nickname,
+            i.status AS ins_status, i.period_date, i.template_id, t.title
+        FROM task_check_assignments a
+        INNER JOIN task_instances i ON i.id = a.instance_id
+        INNER JOIN task_templates t ON t.id = i.template_id
+        INNER JOIN task_subcategories s ON s.id = a.subcategory_id
+        LEFT JOIN staff st ON st.id = a.staff_id
+        WHERE a.id = ?");
+    $st->execute(array($id));
+    $row = $st->fetch();
+    if (!$row) throw new ApiException('子任务不存在', 'NOT_FOUND', 404);
+    if ($row['status'] !== 'submitted') throw new ApiException('该子任务尚未提交或已处理，请刷新后重试');
+
+    $action = in_str($in, 'action', 10);
+    $staffName = display_name(isset($row['staff_name']) ? $row['staff_name'] : '', isset($row['staff_nickname']) ? $row['staff_nickname'] : '');
+    $detail = $row['period_date'] . ' · ' . $row['subcategory_name'] . ' · ' . $staffName;
+
+    if ($action === 'approve') {
+        $up = db()->prepare("UPDATE task_check_assignments SET review_status = 'approved', reviewed_by = ?, reviewed_at = ?, review_note = '', updated_at = ? WHERE id = ? AND status = 'submitted'");
+        $up->execute(array($acc['name'], now_dt(), now_dt(), $id));
+        if ($up->rowCount() === 0) throw new ApiException('该子任务状态已变化，请刷新后重试');
+        task_check_sync_instance_review($row['instance_id'], $acc['name'], isset($acc['staff_id']) ? $acc['staff_id'] : null);
+        audit_log('子任务审核通过', $row['title'], $detail);
+        return array('ok' => true, 'reviewStatus' => 'approved', 'instanceId' => (int)$row['instance_id']);
+    }
+
+    if ($action === 'reject') {
+        $reason = in_str($in, 'reason', 255);
+        $rlen = function_exists('mb_strlen') ? mb_strlen($reason, 'UTF-8') : strlen($reason);
+        if ($rlen < 2) throw new ApiException('驳回请填写原因（至少 2 个字）');
+        $up = db()->prepare("UPDATE task_check_assignments SET review_status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?, status = 'assigned', submitted_at = NULL, updated_at = ? WHERE id = ? AND status = 'submitted'");
+        $up->execute(array($acc['name'], now_dt(), $reason, now_dt(), $id));
+        if ($up->rowCount() === 0) throw new ApiException('该子任务状态已变化，请刷新后重试');
+        /* 该员工在该子分类下的已提交答案退回草稿，员工可修改后重新提交 */
+        $rst = db()->prepare("UPDATE task_check_answers a
+            INNER JOIN task_check_items i ON i.id = a.item_id
+            SET a.status = 'draft', a.submitted_at = NULL, a.updated_at = ?
+            WHERE a.instance_id = ? AND a.staff_id = ? AND i.subcategory_id = ?");
+        $rst->execute(array(now_dt(), (int)$row['instance_id'], $row['staff_id'], $row['subcategory_id']));
+        task_check_sync_instance_review($row['instance_id'], $acc['name'], isset($acc['staff_id']) ? $acc['staff_id'] : null);
+        audit_log('子任务驳回', $row['title'], $detail . ' · ' . $reason);
+        $fresh = task_instance_by_id($row['instance_id']);
+        return array('ok' => true, 'reviewStatus' => 'rejected', 'instanceId' => (int)$row['instance_id'], 'status' => $fresh ? $fresh['status'] : 'rejected');
+    }
+
+    throw new ApiException('审核动作不正确');
+}
+
+/* 审批中心：待审核的逐条子任务 + 无子分类分配的整单任务 */
+function task_check_approval_entries($page, $size)
+{
+    $entries = array();
+
+    if (task_check_assignments_ready() && task_db_has_column('task_check_assignments', 'review_status')) {
+        $sql = "SELECT a.id AS assignment_id, a.staff_id, a.subcategory_id, a.submitted_at AS assignment_submitted_at, a.review_status,
+                s.name AS subcategory_name, st.name AS staff_name, st.nickname AS staff_nickname,
+                i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes,
+                t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title,
+                sa.name AS assignee_name, sa.nickname AS assignee_nickname
+            FROM task_check_assignments a
+            INNER JOIN task_instances i ON i.id = a.instance_id
+            INNER JOIN task_templates t ON t.id = i.template_id
+            INNER JOIN task_subcategories s ON s.id = a.subcategory_id
+            LEFT JOIN task_templates pt ON pt.id = t.parent_id
+            LEFT JOIN staff st ON st.id = a.staff_id
+            LEFT JOIN staff sa ON sa.id = i.assignee_id
+            WHERE i.status = 'submitted' AND a.status = 'submitted' AND a.review_status = 'pending'
+            ORDER BY a.submitted_at DESC, a.id DESC";
+        foreach (db()->query($sql) as $r) {
+            $items = task_check_assignment_items($r['id'], $r['staff_id'], $r['subcategory_id'], 'submitted');
+            $photos = array();
+            foreach ($items as $it) {
+                foreach ($it['photos'] as $k) {
+                    if (!in_array($k, $photos, true)) $photos[] = $k;
+                }
+            }
+            $entries[] = array(
+                'kind' => 'subtask',
+                'id' => (int)$r['id'],
+                'assignmentId' => (int)$r['assignment_id'],
+                'title' => $r['title'],
+                'groupTitle' => isset($r['group_title']) ? (string)$r['group_title'] : '',
+                'subcategoryName' => (string)$r['subcategory_name'],
+                'submitterName' => display_name(isset($r['staff_name']) ? $r['staff_name'] : '', isset($r['staff_nickname']) ? $r['staff_nickname'] : ''),
+                'submittedAt' => isset($r['assignment_submitted_at']) ? iso($r['assignment_submitted_at']) : '',
+                'reviewStatus' => (string)$r['review_status'],
+                'statusLabel' => '待审核',
+                'itemCount' => count($items),
+                'photos' => $photos,
+                'items' => $items,
+                'content' => (string)$r['content'],
+                'kindName' => task_kind_name(isset($r['kind_id']) ? $r['kind_id'] : 'sys'),
+                'cycleLabel' => task_cycle_label($r),
+                'periodDate' => $r['period_date'],
+                'instance' => task_instance_out($r)
+            );
+        }
+    }
+
+    $sql = "SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes,
+            t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json,
+            pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+        FROM task_instances i
+        INNER JOIN task_templates t ON t.id = i.template_id
+        LEFT JOIN task_templates pt ON pt.id = t.parent_id
+        LEFT JOIN staff sa ON sa.id = i.assignee_id
+        WHERE i.status = 'submitted'
+          AND NOT EXISTS (SELECT 1 FROM task_check_assignments a WHERE a.instance_id = i.id)
+        ORDER BY i.submitted_at DESC, i.id DESC";
+    foreach (db()->query($sql) as $r) {
+        $ins = task_instance_out($r);
+        $entries[] = array(
+            'kind' => 'instance',
+            'id' => (int)$r['id'],
+            'assignmentId' => 0,
+            'title' => $r['title'],
+            'groupTitle' => isset($r['group_title']) ? (string)$r['group_title'] : '',
+            'subcategoryName' => '',
+            'submitterName' => (string)$r['submitter_name'],
+            'submittedAt' => iso($r['submitted_at']),
+            'reviewStatus' => 'pending',
+            'statusLabel' => '待审核',
+            'itemCount' => 0,
+            'photos' => $ins['images'],
+            'items' => array(),
+            'content' => (string)$r['content'],
+            'kindName' => task_kind_name(isset($r['kind_id']) ? $r['kind_id'] : 'sys'),
+            'cycleLabel' => task_cycle_label($r),
+            'periodDate' => $r['period_date'],
+            'instance' => $ins
+        );
+    }
+
+    usort($entries, function ($a, $b) {
+        return strcmp((string)$b['submittedAt'], (string)$a['submittedAt']);
+    });
+    $total = count($entries);
+    $offset = ($page - 1) * $size;
+    return array(
+        'list' => array_slice($entries, $offset, $size),
+        'total' => $total,
+        'page' => $page,
+        'pageSize' => $size,
+        'totalPages' => max(1, (int)ceil($total / $size))
+    );
+}
+
+/* 历史完成查询：按日期列出当天全部任务 / 子任务的执行人、完成时间与审批状态 */
+function task_check_history_rows($date)
+{
+    $rows = array();
+
+    if (task_check_assignments_ready()) {
+        $reviewCols = task_db_has_column('task_check_assignments', 'review_status')
+            ? 'a.review_status, a.review_note,'
+            : "'' AS review_status, '' AS review_note,";
+        $st = db()->prepare("SELECT a.id AS assignment_id, a.staff_id, a.subcategory_id, a.status AS assignment_status, a.submitted_at AS assignment_submitted_at,
+                $reviewCols
+                s.name AS subcategory_name, st.name AS staff_name, st.nickname AS staff_nickname,
+                i.id AS instance_id, i.status AS instance_status, i.submitted_at AS instance_submitted_at,
+                t.title, pt.title AS group_title
+            FROM task_check_assignments a
+            INNER JOIN task_instances i ON i.id = a.instance_id
+            INNER JOIN task_templates t ON t.id = i.template_id
+            INNER JOIN task_subcategories s ON s.id = a.subcategory_id
+            LEFT JOIN task_templates pt ON pt.id = t.parent_id
+            LEFT JOIN staff st ON st.id = a.staff_id
+            WHERE i.period_date = ?
+            ORDER BY t.title ASC, s.sort_order ASC, s.id ASC");
+        $st->execute(array($date));
+        foreach ($st->fetchAll() as $r) {
+            $items = task_check_assignment_items($r['instance_id'], $r['staff_id'], $r['subcategory_id'], '');
+            $photos = array();
+            foreach ($items as $it) {
+                foreach ($it['photos'] as $k) {
+                    if (!in_array($k, $photos, true)) $photos[] = $k;
+                }
+            }
+            $status = $r['assignment_status'] === 'submitted'
+                ? ((string)$r['review_status'] !== '' ? (string)$r['review_status'] : 'pending')
+                : ((string)$r['review_status'] === 'rejected' ? 'rejected' : 'unsubmitted');
+            $labels = array('pending' => '待审核', 'approved' => '已通过', 'rejected' => '已驳回', 'unsubmitted' => '未完成');
+            $rows[] = array(
+                'instanceId' => (int)$r['instance_id'],
+                'title' => $r['title'],
+                'groupTitle' => isset($r['group_title']) ? (string)$r['group_title'] : '',
+                'subcategoryName' => (string)$r['subcategory_name'],
+                'staffName' => display_name(isset($r['staff_name']) ? $r['staff_name'] : '', isset($r['staff_nickname']) ? $r['staff_nickname'] : ''),
+                'submittedAt' => isset($r['assignment_submitted_at']) ? iso($r['assignment_submitted_at']) : '',
+                'status' => $status,
+                'statusLabel' => isset($labels[$status]) ? $labels[$status] : '—',
+                'reviewNote' => isset($r['review_note']) ? (string)$r['review_note'] : '',
+                'itemCount' => count($items),
+                'photos' => $photos
+            );
+        }
+    }
+
+    $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day,
+            t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json,
+            pt.title AS group_title, sa.name AS assignee_name, sa.nickname AS assignee_nickname
+        FROM task_instances i
+        INNER JOIN task_templates t ON t.id = i.template_id
+        LEFT JOIN task_templates pt ON pt.id = t.parent_id
+        LEFT JOIN staff sa ON sa.id = i.assignee_id
+        WHERE i.period_date = ?
+          AND NOT EXISTS (SELECT 1 FROM task_check_assignments a WHERE a.instance_id = i.id)
+        ORDER BY t.title ASC, i.id ASC");
+    $st->execute(array($date));
+    foreach ($st->fetchAll() as $r) {
+        $submitter = trim((string)$r['submitter_name']);
+        if ($submitter === '') {
+            $submitter = isset($r['assignee_name']) && $r['assignee_name'] !== ''
+                ? display_name($r['assignee_name'], isset($r['assignee_nickname']) ? $r['assignee_nickname'] : '')
+                : '全店员工';
+        }
+        $status = (string)$r['status'];
+        if ($status === 'pending') $status = 'unsubmitted';
+        $rows[] = array(
+            'instanceId' => (int)$r['id'],
+            'title' => $r['title'],
+            'groupTitle' => isset($r['group_title']) ? (string)$r['group_title'] : '',
+            'subcategoryName' => '',
+            'staffName' => $submitter,
+            'submittedAt' => iso($r['submitted_at']),
+            'status' => $status,
+            'statusLabel' => $status === 'unsubmitted' ? '未完成' : task_status_label($r['status']),
+            'reviewNote' => (string)$r['reject_reason'],
+            'itemCount' => 0,
+            'photos' => array_values(json_field($r['images_json'], array()))
+        );
+    }
+
+    usort($rows, function ($a, $b) {
+        $c = strcmp((string)$a['title'], (string)$b['title']);
+        if ($c !== 0) return $c;
+        return strcmp((string)$a['subcategoryName'], (string)$b['subcategoryName']);
+    });
+    return array('date' => $date, 'rows' => $rows);
+}
+
 /* 母任务 id 集合：有子任务的模板只作为分组容器，不生成可提交实例 */
 function task_group_id_map()
 {
@@ -356,6 +1307,8 @@ function task_ensure_instances($from = null, $to = null, $storeCode = '')
         $assignee = isset($tpl['assignee_id']) ? (string)$tpl['assignee_id'] : '';
         $mode = task_completion_mode(isset($tpl['completion_mode']) ? $tpl['completion_mode'] : 'upload');
         $scope = isset($tpl['completion_scope']) && $tpl['completion_scope'] === 'all' ? 'all' : 'any';
+        /* 全员任务不支持分配，生成实例时指派人一律留空 */
+        if ($scope === 'all') $assignee = '';
         $pubTime = task_normalize_time(isset($tpl['publish_time']) ? $tpl['publish_time'] : '', '00:00:00');
         $dlTime = task_normalize_time(isset($tpl['deadline_time']) ? $tpl['deadline_time'] : '', '23:59:59');
         $dates = task_cycle_dates($tpl, $from, $to);
@@ -618,10 +1571,21 @@ function api_task_employee_list($in)
     $to = date('Y-m-d', strtotime($today . ' +7 day'));
     task_ensure_instances($from, $to, $info['code']);
 
-    /* 店长 / 店助可查看全店任务（含其他人的个人任务），其余员工只看公共任务与自己的个人任务 */
+    /* 员工端只显示未分配任务、全员任务、被指派给自己的任务，或按子分类分配给自己的任务 */
     $position = normalize_position($staff['position']);
     $canManage = in_array($position, array('店长', '店助'), true);
-    $assigneeSql = $canManage ? '' : " AND (i.assignee_id = '' OR i.assignee_id = ?)";
+    $assigneeSql = " AND (i.assignee_id = '' OR i.assignee_id = ? OR i.completion_scope = 'all')";
+    $assigneeArgs = array($staff['id']);
+    if (task_check_assignments_ready()) {
+        $assigneeSql = " AND (
+            EXISTS (SELECT 1 FROM task_check_assignments ca WHERE ca.instance_id = i.id AND ca.staff_id = ?)
+            OR (
+                NOT EXISTS (SELECT 1 FROM task_check_assignments ca2 WHERE ca2.instance_id = i.id)
+                AND (i.assignee_id = '' OR i.assignee_id = ? OR i.completion_scope = 'all')
+            )
+        )";
+        $assigneeArgs = array($staff['id'], $staff['id']);
+    }
     $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title, pt.content AS group_content, pt.sample_images_json AS group_sample_images, pt.assignee_id AS group_assignee_id, psa.name AS group_assignee_name, psa.nickname AS group_assignee_nickname, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
@@ -634,14 +1598,12 @@ function api_task_employee_list($in)
           AND i.published_at IS NOT NULL
           AND i.period_date >= ? AND i.period_date <= ?
         ORDER BY i.period_date DESC, i.id DESC");
-    $args = array($info['code']);
-    if (!$canManage) $args[] = $staff['id'];
-    $args[] = $from;
-    $args[] = $to;
+    $args = array_merge(array($info['code']), $assigneeArgs, array($from, $to));
     $st->execute($args);
 
     $labels = task_status_labels();
     $rows = $st->fetchAll();
+    $checklistMap = task_checklist_summary_map($rows, $staff['id']);
     $subs = task_instance_submissions(array_map(function ($x) { return $x['id']; }, $rows));
     /* 全员模式的公共任务执行人 = 全部在职员工 */
     $executorName = array();
@@ -657,10 +1619,16 @@ function api_task_employee_list($in)
     $grouped = array();
     foreach ($rows as $r) {
         $item = task_instance_out($r);
+        task_checklist_attach($item, $checklistMap);
+        /* 按子分类分配：未分给自己、或自己的分配已全部提交，则不在个人列表展示 */
+        if (isset($item['checklist'])) {
+            if (empty($item['checklist']['assignedToMe'])) continue;
+            if (!empty($item['checklist']['myAssignmentsDone'])) continue;
+        }
         $scope = $item['completionScope'];
         $mySubmitted = false;
         if ($scope === 'all') {
-            $executors = $item['assigneeId'] !== '' ? array($item['assigneeId']) : $activeIds;
+            $executors = $activeIds;
             $done = array();
             foreach ((isset($subs[$item['id']]) ? $subs[$item['id']] : array()) as $s) {
                 if ($s['status'] === 'submitted' || $s['status'] === 'approved') $done[$s['staff_id']] = true;
@@ -727,7 +1695,7 @@ function api_task_employee_list($in)
 
         if (isset($counts[$item['status']])) $counts[$item['status']]++;
         /* 待办角标只统计本人：公共任务 + 指派给自己的个人任务；管理岗查看他人任务不计入角标 */
-        $isMine = $item['assigneeId'] === '' || $item['assigneeId'] === (string)$staff['id'];
+        $isMine = $item['completionScope'] === 'all' || $item['assigneeId'] === '' || $item['assigneeId'] === (string)$staff['id'];
         /* 今日未完成 = 今天这一期里待完成或已驳回（待审核不算员工待办） */
         if ($isMine && $item['periodDate'] === $today && ($item['status'] === 'pending' || $item['status'] === 'rejected')) $todayPending++;
         /* 逾期 = 服务端已推进为 overdue（与执行日、客户端时钟无关） */
@@ -799,6 +1767,53 @@ function api_task_employee_list($in)
     );
 }
 
+/* 员工端底栏角标/首页统计专用：只统计今日待办与逾期，返回体极小 */
+function api_task_employee_summary($in)
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+
+    $info = store_info();
+    $today = today_d();
+    $from = date('Y-m-d', strtotime($today . ' -30 day'));
+    $to = date('Y-m-d', strtotime($today . ' +7 day'));
+    /* 保留原有的惰性补齐/发布/转逾期与到期提醒副作用 */
+    task_ensure_instances($from, $to, $info['code']);
+
+    /* 只取今日未完成与逾期两类候选，避免拉取并序列化整份任务列表 */
+    $st = db()->prepare("SELECT i.id, i.status, i.period_date, i.assignee_id, i.completion_scope
+        FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
+        LEFT JOIN task_templates pt ON pt.id = t.parent_id
+        WHERE t.status = 'enabled'
+          AND (t.parent_id IS NULL OR pt.status = 'enabled')
+          AND (t.store_codes = '' OR FIND_IN_SET(?, t.store_codes))
+          AND (i.assignee_id = '' OR i.assignee_id = ? OR i.completion_scope = 'all')
+          AND (t.parent_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_templates c WHERE c.parent_id = t.id))
+          AND i.published_at IS NOT NULL
+          AND i.period_date >= ? AND i.period_date <= ?
+          AND ((i.period_date = ? AND i.status IN ('pending','rejected')) OR i.status = 'overdue')");
+    $st->execute(array($info['code'], $staff['id'], $from, $today, $today));
+
+    /* 全员任务本人已提交后列表会隐藏，角标也不应再计入 */
+    $mine = array();
+    $ms = db()->prepare("SELECT DISTINCT instance_id FROM task_submissions WHERE staff_id = ? AND status IN ('submitted','approved')");
+    $ms->execute(array($staff['id']));
+    foreach ($ms->fetchAll(PDO::FETCH_COLUMN) as $id) $mine[(string)$id] = true;
+
+    $todayPending = 0;
+    $overdue = 0;
+    foreach ($st->fetchAll() as $r) {
+        $scope = isset($r['completion_scope']) ? $r['completion_scope'] : 'any';
+        if ($scope === 'all' && isset($mine[(string)$r['id']])) continue;
+        $isMine = $scope === 'all' || (string)$r['assignee_id'] === '' || (string)$r['assignee_id'] === (string)$staff['id'];
+        if (!$isMine) continue;
+        if ((string)$r['period_date'] === $today && ($r['status'] === 'pending' || $r['status'] === 'rejected')) $todayPending++;
+        if ($r['status'] === 'overdue') $overdue++;
+    }
+    return array('today' => $today, 'todayPending' => $todayPending, 'overdueCount' => $overdue);
+}
+
 function task_super_staff_ids()
 {
     try {
@@ -855,7 +1870,12 @@ function api_task_employee_submit($in)
     $info = store_info();
     if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
     if ($row['tpl_status'] !== 'enabled') throw new ApiException('该任务已停用，无法提交');
-    if (task_children($row['template_id'])) throw new ApiException('母任务无需提交，请完成其下的子任务');
+    $hasChecklist = task_checklist_enabled($row['template_id']);
+    if (task_children($row['template_id']) && !$hasChecklist) throw new ApiException('母任务无需提交，请完成其下的子任务');
+    /* 按子分类分配的任务必须走题库提交，避免直接提交整单 */
+    if ($hasChecklist && task_check_assignments_ready() && task_check_assignment_rows($id)) {
+        throw new ApiException('该任务按子分类分配，请在任务详情页提交你负责的子分类', 'FORBIDDEN', 403);
+    }
 
     if ($row['status'] === 'approved') throw new ApiException('该期任务已审核通过，无需重复提交');
     if ($row['status'] === 'submitted') {
@@ -864,11 +1884,14 @@ function api_task_employee_submit($in)
     if (empty($row['published_at'])) throw new ApiException('任务尚未到发布时间，暂不能提交');
 
     $assignee = isset($row['assignee_id']) ? (string)$row['assignee_id'] : '';
-    if ($assignee !== '' && $assignee !== (string)$staff['id']) {
-        throw new ApiException('该任务已指派给其他同事，无法提交', 'FORBIDDEN', 403);
-    }
     $mode = task_completion_mode(isset($row['completion_mode']) ? $row['completion_mode'] : 'upload');
     $scope = isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any';
+    /* 检查题库：提交时把全部题目照片合并为任务返图；无拍照题也允许提交审核 */
+    $checklistPhotos = $hasChecklist ? task_checklist_photos($id, $staff['id']) : array();
+    if ($scope !== 'all' && $assignee !== '' && $assignee !== (string)$staff['id']) {
+        throw new ApiException('该任务已指派给其他同事，无法提交', 'FORBIDDEN', 403);
+    }
+    if ($hasChecklist) task_checklist_ensure_complete($id, $staff['id'], $row['template_id']);
 
     /* 全员提交：每人各自提交，全部到齐后实例才完成 */
     if ($scope === 'all') {
@@ -877,16 +1900,21 @@ function api_task_employee_submit($in)
         if ($chk->fetchColumn()) throw new ApiException('你已提交，等待其他同事完成');
 
         $images = array();
-        $subStatus = 'approved';
+        $instant = ($mode === 'confirm');
+        $subStatus = $instant ? 'approved' : 'submitted';
         if ($mode === 'upload') {
             $images = task_clean_images(isset($in['images']) ? $in['images'] : array());
-            if (!$images) throw new ApiException('请至少上传 1 张返图');
-            $subStatus = 'submitted';
+            if ($checklistPhotos) {
+                foreach ($checklistPhotos as $k) {
+                    if (!in_array($k, $images, true)) $images[] = $k;
+                }
+            }
+            if (!$images && !$hasChecklist) throw new ApiException('请至少上传 1 张返图');
         }
         $ins = db()->prepare('INSERT INTO task_submissions (instance_id, staff_id, status, images_json, submitted_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE status = VALUES(status), images_json = VALUES(images_json), submitted_at = VALUES(submitted_at), reviewed_at = NULL');
         $ins->execute(array($id, $staff['id'], $subStatus, json_encode($images, JSON_UNESCAPED_UNICODE), now_dt()));
 
-        $executors = task_executor_ids($assignee);
+        $executors = task_executor_ids($scope === 'all' ? '' : $assignee);
         $doneIds = array();
         $st = db()->prepare("SELECT staff_id FROM task_submissions WHERE instance_id = ? AND status IN ('submitted','approved')");
         $st->execute(array($id));
@@ -900,12 +1928,13 @@ function api_task_employee_submit($in)
         if ($doneCount < count($executors)) {
             $st = db()->prepare('UPDATE task_instances SET updated_at = ? WHERE id = ?');
             $st->execute(array(now_dt(), $id));
-            audit_log($mode === 'confirm' ? '确认完成任务' : '提交任务返图', $row['title'], $row['period_date'] . ' · 全员 ' . $doneCount . '/' . count($executors));
+            if ($hasChecklist) task_checklist_mark_submitted($id, $staff['id']);
+            audit_log($instant ? '确认完成任务' : '提交任务返图', $row['title'], $row['period_date'] . ' · 全员 ' . $doneCount . '/' . count($executors));
             $fresh = task_instance_by_id($id);
             return task_instance_out($fresh);
         }
 
-        if ($mode === 'confirm') {
+        if ($instant) {
             $st = db()->prepare("UPDATE task_instances SET status = 'approved', submitter_id = ?, submitter_name = '全员提交', submitted_at = ?, images_json = '[]', reviewed_by = '系统确认', reviewer_id = NULL, reviewed_at = ?, reject_reason = '', updated_at = ? WHERE id = ? AND status IN ('pending','rejected','overdue')");
             $st->execute(array($staff['id'], now_dt(), now_dt(), now_dt(), $id));
             if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
@@ -926,45 +1955,101 @@ function api_task_employee_submit($in)
             if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
         }
         if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
+        if ($hasChecklist) task_checklist_mark_submitted($id, $staff['id']);
         audit_log('全员提交完成任务', $row['title'], $row['period_date'] . ' · 全体 ' . count($executors) . ' 人已提交');
         $fresh = task_instance_by_id($id);
         notify_super_task_submitted($fresh, $staff, array(
             'merged' => true,
             'executorCount' => count($executors),
-            'imageCount' => $mode === 'upload' ? count($merged) : 0,
+            'imageCount' => $mode === 'upload' ? count(isset($merged) ? $merged : $images) : 0,
             'mode' => $mode
         ));
         return task_instance_out($fresh);
     }
 
-    /* 点击完成：视为通过，无需附件 */
+    /* 点击完成 / 无拍照题的检查题库：视为通过，无需附件 */
     if ($mode === 'confirm') {
         $st = db()->prepare("UPDATE task_instances SET status = 'approved', submitter_id = ?, submitter_name = ?, submitted_at = ?, images_json = '[]', reviewed_by = '系统确认', reviewer_id = NULL, reviewed_at = ?, reject_reason = '', updated_at = ? WHERE id = ? AND status IN ('pending','rejected','overdue')");
         $st->execute(array($staff['id'], $staff['name'], now_dt(), now_dt(), now_dt(), $id));
         if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
         if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
-        audit_log('确认完成任务', $row['title'], $row['period_date'] . ' · 点击完成');
-        $row = task_instance_by_id($id);
+        if ($hasChecklist) task_checklist_mark_submitted($id, $staff['id']);
+        audit_log('确认完成任务', $row['title'], $row['period_date'] . ' · 点击完成');        $row = task_instance_by_id($id);
         notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => 0, 'mode' => $mode));
         return task_instance_out($row);
     }
 
     $images = task_clean_images(isset($in['images']) ? $in['images'] : array());
-    if (!$images) throw new ApiException('请至少上传 1 张返图');
+    if ($checklistPhotos) {
+        foreach ($checklistPhotos as $k) {
+            if (!in_array($k, $images, true)) $images[] = $k;
+        }
+    }
+    if (!$images && !$hasChecklist) throw new ApiException('请至少上传 1 张返图');
 
     $st = db()->prepare('UPDATE task_instances SET status = ?, submitter_id = ?, submitter_name = ?, submitted_at = ?, images_json = ?, reviewed_by = \'\', reviewer_id = NULL, reviewed_at = NULL, reject_reason = \'\', updated_at = ? WHERE id = ? AND status IN (\'pending\',\'rejected\',\'overdue\')');
     $st->execute(array('submitted', $staff['id'], $staff['name'], now_dt(), json_encode($images, JSON_UNESCAPED_UNICODE), now_dt(), $id));
     if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
 
     if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
-    audit_log('提交任务返图', $row['title'], $row['period_date'] . ' · ' . count($images) . ' 张');
+    if ($hasChecklist) task_checklist_mark_submitted($id, $staff['id']);
+    audit_log($hasChecklist ? '提交检查题库' : '提交任务返图', $row['title'], $row['period_date'] . ' · ' . count($images) . ' 张');
     $row = task_instance_by_id($id);
     notify_super_task_submitted($row, $staff, array('merged' => false, 'imageCount' => count($images), 'mode' => $mode));
     return task_instance_out($row);
 }
 
+/* 员工端就地分配：仅未分配且非全员的任务可分配，已分配任务只能在管理后台调整 */
+function api_task_employee_assign($in)
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+    $position = normalize_position($staff['position']);
+    if (!in_array($position, array('店长', '店助'), true)) {
+        throw new ApiException('仅店长或店助可分配任务', 'FORBIDDEN', 403);
+    }
+
+    $id = (int)in_str($in, 'id', 20);
+    $row = task_instance_by_id($id);
+    if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
+    $info = store_info();
+    if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
+    if ($row['tpl_status'] !== 'enabled') throw new ApiException('该任务已停用，无法分配');
+    if (isset($row['completion_scope']) && $row['completion_scope'] === 'all') {
+        throw new ApiException('全员任务不支持分配');
+    }
+    if (task_children($row['template_id'])) throw new ApiException('分组母任务不支持单独分配');
+    if (in_array($row['status'], array('submitted', 'approved'), true)) {
+        throw new ApiException('该任务已提交，不能分配');
+    }
+    $current = isset($row['assignee_id']) ? (string)$row['assignee_id'] : '';
+    if ($current !== '') throw new ApiException('任务已分配，修改分配请在管理后台操作', 'FORBIDDEN', 403);
+
+    $assigneeId = in_str($in, 'assigneeId', 16);
+    if ($assigneeId === '') throw new ApiException('请选择分配对象');
+    $target = task_validate_assignee($assigneeId, $row['store_codes'], $info['code']);
+    $newName = display_name($target['name'], isset($target['nickname']) ? $target['nickname'] : '');
+
+    db()->prepare('UPDATE task_instances SET assignee_id = ?, updated_at = ? WHERE id = ?')
+        ->execute(array($assigneeId, now_dt(), $id));
+    db()->prepare("DELETE FROM task_submissions WHERE instance_id = ? AND status IN ('pending','rejected','overdue')")
+        ->execute(array($id));
+
+    audit_log('分配任务', $row['title'], $row['period_date'] . '：未分配 → ' . $newName);
+    push_message(
+        $assigneeId,
+        'task',
+        '收到分配的任务',
+        $row['title'] . '（' . $row['period_date'] . '），已分配给你，请在任务页完成。',
+        'tasks.html',
+        $row['template_id']
+    );
+    return task_instance_out(task_instance_by_id($id));
+}
+
 /**
- * 员工端指派 / 改派（店长 / 店助）。
+ * 管理后台指派 / 改派。
  * - 传 groupId + periodDate：只改派该期次下未单独指定（assignee_override=0）的子任务实例；
  * - 传 id：只改派当前这一期任务实例，不修改任务模板；
  * - 后续周期保持原指派，已提交待审核与已完成期次不受影响；
@@ -972,13 +2057,7 @@ function api_task_employee_submit($in)
  */
 function api_task_reassign($in)
 {
-    $acc = require_login();
-    $staff = staff_by_id($acc['staff_id']);
-    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
-    $position = normalize_position($staff['position']);
-    if (!in_array($position, array('店长', '店助'), true)) {
-        throw new ApiException('仅店长或店助可指派或改派任务', 'FORBIDDEN', 403);
-    }
+    $acc = require_admin();
 
     $assigneeId = in_str($in, 'assigneeId', 16);
     if ($assigneeId === '') throw new ApiException('请选择指派对象');
@@ -1140,6 +2219,7 @@ function api_task_admin_templates($in)
         $item['rate'] = $s['total'] > 0 ? round($s['approved'] * 100 / $s['total'], 1) : 0;
         $item['todayStatus'] = isset($todayRows[$r['id']]) ? $todayRows[$r['id']]['status'] : '';
         $item['todaySubmitter'] = isset($todayRows[$r['id']]) ? $todayRows[$r['id']]['submitter_name'] : '';
+        $item['checklistEnabled'] = task_checklist_enabled($r['id']);
         return $item;
     };
 
@@ -1204,9 +2284,9 @@ function api_task_admin_template_save($in)
     $tlen = function_exists('mb_strlen') ? mb_strlen($title, 'UTF-8') : strlen($title);
     if ($tlen < 2) throw new ApiException('任务标题至少 2 个字');
 
+    /* 内容可留空：新任务的内容由题库维护；编辑旧任务时保留原有内容 */
     $content = in_str($in, 'content', 5000);
-    $clen = function_exists('mb_strlen') ? mb_strlen($content, 'UTF-8') : strlen($content);
-    if ($clen < 2) throw new ApiException('请填写任务具体内容');
+    if ($old && !array_key_exists('content', $in)) $content = (string)$old['content'];
 
     /* 子任务：只支持一层，循环规则 / 生效日期 / 适用门店 / 状态全部继承母任务 */
     $parentId = in_str($in, 'parentId', 24);
@@ -1268,6 +2348,20 @@ function api_task_admin_template_save($in)
 
     $parentCol = $parent ? $parent['id'] : null;
 
+    /* 新建任务可关联已有题库（复制到本任务）；编辑时忽略，避免覆盖已维护内容 */
+    $bankTemplateId = '';
+    if (!$old) {
+        $bankTemplateId = in_str($in, 'bankTemplateId', 24);
+        if ($bankTemplateId !== '') {
+            $bank = task_template_row($bankTemplateId);
+            if (!$bank) throw new ApiException('关联题库不存在', 'NOT_FOUND', 404);
+            if ((string)$bank['parent_id'] !== '') throw new ApiException('子任务不能作为题库来源');
+            if (!task_checklist_tables_ready() || !task_checklist_enabled($bankTemplateId)) {
+                throw new ApiException('所选题库还没有题目，请先在题库中维护');
+            }
+        }
+    }
+
     $completionMode = in_str($in, 'completionMode', 12, 'upload');
     if (!in_array($completionMode, array('upload', 'confirm'), true)) throw new ApiException('任务完成方式不正确');
     /* 关联链接：可选，填写时必须是 http(s) 地址 */
@@ -1288,6 +2382,9 @@ function api_task_admin_template_save($in)
     /* 类型：由超管维护的字典；子任务跟随母任务，避免整组被拆到不同分类 */
     $kindId = in_str($in, 'kindId', 24);
     if ($kindId === '') $kindId = in_str($in, 'kind', 24, 'sys');
+    if ($old && !array_key_exists('kindId', $in) && !array_key_exists('kind', $in)) {
+        $kindId = isset($old['kind_id']) && $old['kind_id'] !== '' ? (string)$old['kind_id'] : 'sys';
+    }
     if ($parentCol !== null) {
         $prow = task_template_row($parentCol);
         if ($prow && isset($prow['kind_id']) && $prow['kind_id'] !== '') $kindId = (string)$prow['kind_id'];
@@ -1325,6 +2422,8 @@ function api_task_admin_template_save($in)
     if (!in_array($assigneeMode, array('inherit', 'self'), true)) {
         $assigneeMode = $parent ? 'inherit' : 'self';
     }
+    /* 全员任务不支持分配：按继承处理，避免子任务被要求选择指派人 */
+    if ($completionScope === 'all') $assigneeMode = 'inherit';
     $assigneeId = '';
     $assigneeOverride = 0;
     $explicitAssign = true;
@@ -1339,6 +2438,13 @@ function api_task_admin_template_save($in)
         }
     } else {
         $assigneeId = in_str($in, 'assigneeId', 16);
+    }
+
+    /* 全员任务不支持分配：指派人统一留空 */
+    if ($completionScope === 'all') {
+        $assigneeId = '';
+        $assigneeOverride = 0;
+        $explicitAssign = false;
     }
 
     $oldAssignee = $old && isset($old['assignee_id']) ? (string)$old['assignee_id'] : '';
@@ -1391,6 +2497,15 @@ function api_task_admin_template_save($in)
                         audit_log('同步子任务指派', $title, $inheritSynced . ' 个未单独指定子任务继承组默认指派人');
                     }
                 }
+                /* 全员任务不支持分配：清空整组子任务指派人及历史单独指定 */
+                if ($completionScope === 'all') {
+                    db()->prepare('UPDATE task_templates SET assignee_id = ?, assignee_override = 0, updated_at = ? WHERE parent_id = ?')
+                        ->execute(array('', now_dt(), $old['id']));
+                    foreach ($kids as $kid) {
+                        task_sync_pending_instances($kid['id'], '');
+                        task_clear_pending_submissions($kid['id']);
+                    }
+                }
             }
         }
 
@@ -1411,6 +2526,10 @@ function api_task_admin_template_save($in)
         $st = db()->prepare('INSERT INTO task_templates (id, title, content, parent_id, assignee_id, assignee_override, completion_mode, completion_scope, publish_time, deadline_time, cycle, kind_id, weekdays, month_day, start_date, end_date, store_codes, sample_images_json, link_url, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)');
         $st->execute(array($tid, $title, $content, $parentCol, $assigneeId, $assigneeOverride, $completionMode, $completionScope, $publishTime, $deadlineTime, $cycle, $kindId, $weekdayRaw, $monthDay, $startDate, $endDate !== '' ? $endDate : null, $storeCodes, $sampleImagesJson, $linkUrl, $status, $acc['name'], now_dt()));
         audit_log($parent ? '新建子任务' : ($assigneeId !== '' ? '指派个人任务' : '新建任务模板'), $title, $cycleLabel . ($assigneeId !== '' ? '；指派给 ' . $newName : ''));
+        if ($bankTemplateId !== '') {
+            $copied = task_checklist_copy_bank($bankTemplateId, $tid);
+            audit_log('关联题库', $title, '从「' . $bank['title'] . '」复制 ' . $copied . ' 道题');
+        }
     }
 
     /* 已生成的待完成实例同步新的指派对象、完成方式与提交方式 */
@@ -1512,6 +2631,7 @@ function api_task_admin_instances($in)
     $counts = array('pending' => 0, 'submitted' => 0, 'approved' => 0, 'rejected' => 0, 'overdue' => 0);
     foreach ($st->fetchAll() as $r) {
         $item = task_instance_out($r);
+        $item['hasAssignments'] = task_check_assignments_ready() && count(task_check_assignment_rows($r['id'])) > 0;
         if (isset($counts[$item['status']])) $counts[$item['status']]++;
         $list[] = $item;
     }
@@ -1580,6 +2700,10 @@ function task_review_apply($acc, $in)
     $row = task_instance_by_id($id);
     if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
     if ($row['status'] !== 'submitted') throw new ApiException('该任务当前不是待审核状态，请刷新后重试');
+    /* 按子分类提交的任务必须逐条审核，避免整单通过掩盖未审核子任务 */
+    if (task_check_assignments_ready() && task_check_assignment_rows($id)) {
+        throw new ApiException('该任务按子任务提交，请在审批页逐条通过或驳回子任务', 'FORBIDDEN', 403);
+    }
 
     $action = in_str($in, 'action', 10);
     if ($action === 'approve') {
@@ -1615,6 +2739,47 @@ function task_review_apply($acc, $in)
     throw new ApiException('审核动作不正确');
 }
 
+/* 审批中心：逐条子任务（含题目、照片、提交人、提交时间） */
+function api_task_admin_subtask_approvals($in)
+{
+    require_super();
+    $page = max(1, in_int($in, 'page', 1));
+    $size = in_int($in, 'pageSize', 10);
+    if ($size < 1) $size = 10;
+    if ($size > 50) $size = 50;
+
+    $today = today_d();
+    task_ensure_instances(date('Y-m-d', strtotime($today . ' -30 day')), date('Y-m-d', strtotime($today . ' +7 day')));
+    return task_check_approval_entries($page, $size);
+}
+
+/* 子任务单独通过 / 驳回 */
+function api_task_admin_assignment_review($in)
+{
+    $acc = require_admin();
+    return task_check_subtask_review_apply($acc, $in);
+}
+
+/* 历史完成查询：按日期查看当天任务与子任务完成情况 */
+function api_task_admin_history($in)
+{
+    require_admin();
+    $date = in_str($in, 'date', 10);
+    if ($date === '') $date = today_d();
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new ApiException('日期格式不正确');
+
+    task_ensure_instances($date, $date);
+    $res = task_check_history_rows($date);
+    $counts = array('total' => 0, 'approved' => 0, 'submitted' => 0, 'rejected' => 0, 'overdue' => 0, 'unsubmitted' => 0, 'pending' => 0);
+    foreach ($res['rows'] as $r) {
+        $counts['total']++;
+        if (isset($counts[$r['status']])) $counts[$r['status']]++;
+    }
+    $res['counts'] = $counts;
+    $res['statusLabels'] = task_status_labels();
+    return $res;
+}
+
 function api_task_admin_detail($in)
 {
     require_admin();
@@ -1646,6 +2811,11 @@ function api_task_admin_detail($in)
         'instance' => task_instance_out($row),
         'history' => $history,
         'stats' => $stats,
+        'checklist' => task_checklist_review_rows($row['id']),
+        'assignments' => task_check_assignment_progress_rows($row['id']),
+        'assignmentReviews' => task_check_assignment_review_rows($row['id']),
+        'hasAssignments' => count(task_check_assignment_rows($row['id'])) > 0,
+        'checklistEnabled' => task_checklist_enabled($row['template_id']),
         'statusLabels' => task_status_labels()
     );
 }
@@ -1666,23 +2836,20 @@ function api_task_completed($in)
 
     $position = normalize_position($staff['position']);
     $canManage = in_array($position, array('店长', '店助'), true);
-    $assigneeSql = $canManage ? '' : " AND (i.assignee_id = '' OR i.assignee_id = ?)";
     $st = db()->prepare("SELECT i.*, t.title, t.content, t.cycle, t.kind_id, t.weekdays, t.month_day, t.store_codes, t.parent_id, t.assignee_override, t.status AS tpl_status, t.link_url, t.sample_images_json, pt.title AS group_title, pt.sample_images_json AS group_sample_images, sa.name AS assignee_name, sa.nickname AS assignee_nickname
         FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id
         LEFT JOIN task_templates pt ON pt.id = t.parent_id
         LEFT JOIN staff sa ON sa.id = i.assignee_id
         WHERE t.status = 'enabled'
           AND (t.parent_id IS NULL OR pt.status = 'enabled')
-          AND (t.store_codes = '' OR FIND_IN_SET(?, t.store_codes))" . $assigneeSql . "
+          AND (t.store_codes = '' OR FIND_IN_SET(?, t.store_codes))
+          AND (i.assignee_id = '' OR i.assignee_id = ? OR i.completion_scope = 'all')
           AND (t.parent_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_templates c WHERE c.parent_id = t.id))
           AND i.published_at IS NOT NULL
           AND i.period_date = ?
           AND i.status IN ('submitted','approved')
         ORDER BY i.status ASC, i.reviewed_at DESC, i.submitted_at DESC, i.id DESC");
-    $args = array($info['code']);
-    if (!$canManage) $args[] = $staff['id'];
-    $args[] = $date;
-    $st->execute($args);
+    $st->execute(array($info['code'], $staff['id'], $date));
 
     $list = array();
     $counts = array('submitted' => 0, 'approved' => 0);
@@ -1736,7 +2903,7 @@ function api_task_overdue($in)
           AND (t.parent_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_templates c WHERE c.parent_id = t.id))
           AND i.published_at IS NOT NULL
           AND i.status = 'overdue'
-          AND (i.assignee_id = '' OR i.assignee_id = ?)
+          AND (i.assignee_id = '' OR i.assignee_id = ? OR i.completion_scope = 'all')
           AND i.period_date >= ? AND i.period_date <= ?";
     $args = array($info['code'], $staff['id'], $from, $today);
     if ($mine) {
@@ -2009,7 +3176,10 @@ function api_task_cron($in)
     }
     $created = task_ensure_instances();
     $adv = task_advance_states();
+    if (function_exists('notice_activate_due')) notice_activate_due();
+    if (function_exists('birthday_tick')) birthday_tick();
     if (function_exists('feishu_webhook_tick')) feishu_webhook_tick();
+    if (function_exists('feishu_personal_schedule_tick')) feishu_personal_schedule_tick();
     audit_log('任务定时推进', '任务下发', '新增 ' . $created . ' 条；发布 ' . $adv['published'] . ' 条；逾期 ' . $adv['overdue'] . ' 条');
     return array(
         'ok' => true,
@@ -2020,4 +3190,577 @@ function api_task_cron($in)
         'now' => now_dt(),
         'timezone' => isset($cfg['app']['timezone']) ? (string)$cfg['app']['timezone'] : 'Asia/Shanghai'
     );
+}
+
+/* ---------------- 员工端：检查题库 ---------------- */
+
+/* 读取某期任务的题库、本人草稿/已提交答案；提交后仍可只读查看 */
+function api_task_check_get($in)
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+
+    $id = (int)in_str($in, 'instanceId', 20);
+    if ($id <= 0) $id = (int)in_str($in, 'id', 20);
+    $row = task_instance_by_id($id);
+    if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
+
+    $info = store_info();
+    if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
+
+    $assignee = isset($row['assignee_id']) ? (string)$row['assignee_id'] : '';
+    $scope = isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any';
+
+    /* 按子分类分配：只返回分给本人的子分类与题目 */
+    $assignRows = task_check_assignment_rows($id);
+    $mySubIds = array();
+    $assignmentScoped = count($assignRows) > 0;
+    if ($assignmentScoped) {
+        foreach ($assignRows as $a) {
+            if ($a['staffId'] === (string)$staff['id']) $mySubIds[] = $a['subcategoryId'];
+        }
+        if (!$mySubIds) throw new ApiException('该任务未分配给你', 'FORBIDDEN', 403);
+    } elseif ($scope !== 'all' && $assignee !== '' && $assignee !== (string)$staff['id']) {
+        throw new ApiException('该任务已指派给其他同事，无法查看', 'FORBIDDEN', 403);
+    }
+
+    $cfg = task_checklist_config($row['template_id']);
+    if ($assignmentScoped) {
+        $reviewBySub = array();
+        foreach ($assignRows as $a) {
+            if ($a['staffId'] === (string)$staff['id']) $reviewBySub[(string)$a['subcategoryId']] = $a;
+        }
+        $filtered = array();
+        $itemCount = 0;
+        foreach ($cfg['subcategories'] as $sub) {
+            if (in_array((string)$sub['id'], $mySubIds, true)) {
+                $a = isset($reviewBySub[(string)$sub['id']]) ? $reviewBySub[(string)$sub['id']] : null;
+                $sub['reviewStatus'] = $a ? $a['reviewStatus'] : '';
+                $sub['assignmentStatus'] = $a ? $a['status'] : '';
+                $sub['reviewNote'] = $a ? $a['reviewNote'] : '';
+                $filtered[] = $sub;
+                $itemCount += count($sub['items']);
+            }
+        }
+        $cfg = array('subcategories' => $filtered, 'itemCount' => $itemCount);
+    }
+    $requiresPhoto = false;
+    foreach ($cfg['subcategories'] as $sub) {
+        foreach ($sub['items'] as $it) {
+            if (!empty($it['requiresPhoto'])) { $requiresPhoto = true; break 2; }
+        }
+    }
+    $answers = task_checklist_answers($id, $staff['id']);
+    return array(
+        'instance' => task_instance_out($row),
+        'checklist' => $cfg['subcategories'] ? $cfg : null,
+        'answers' => $answers,
+        'requiresPhoto' => $requiresPhoto,
+        'assignmentScoped' => $assignmentScoped,
+        'assignedSubcategoryIds' => $mySubIds,
+        'assignmentSubmitted' => $assignmentScoped ? task_check_assignment_submitted($id, $staff['id']) : false,
+        'serverTime' => now_dt()
+    );
+}
+
+/* 单题草稿：点「合格」、上传/删除照片后即时保存；空的草稿会删除记录 */
+function api_task_check_draft_save($in)
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+    if (!task_checklist_tables_ready()) throw new ApiException('检查题库尚未初始化，请联系管理员执行迁移');
+
+    $instanceId = (int)in_str($in, 'instanceId', 20);
+    $itemId = in_str($in, 'itemId', 24);
+    $row = task_instance_by_id($instanceId);
+    if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
+    if ($row['status'] === 'submitted' || $row['status'] === 'approved') {
+        throw new ApiException('该任务已提交，不能继续修改');
+    }
+
+    $info = store_info();
+    if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
+    if ($row['tpl_status'] !== 'enabled') throw new ApiException('该任务已停用，无法保存草稿');
+
+    $assignee = isset($row['assignee_id']) ? (string)$row['assignee_id'] : '';
+    $scope = isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any';
+    if ($scope !== 'all' && $assignee !== '' && $assignee !== (string)$staff['id']) {
+        throw new ApiException('该任务已指派给其他同事，无法保存草稿', 'FORBIDDEN', 403);
+    }
+    if ($scope === 'all') {
+        $chk = db()->prepare('SELECT id FROM task_submissions WHERE instance_id = ? AND staff_id = ?');
+        $chk->execute(array($instanceId, $staff['id']));
+        if ($chk->fetchColumn()) throw new ApiException('你已提交，等待其他同事完成');
+    }
+
+    $st = db()->prepare("SELECT * FROM task_check_items WHERE id = ? AND status = 'enabled'");
+    $st->execute(array($itemId));
+    $item = $st->fetch();
+    if (!$item || (string)$item['template_id'] !== (string)$row['template_id']) {
+        throw new ApiException('题目不存在或不属于该任务', 'NOT_FOUND', 404);
+    }
+
+    /* 按子分类分配：只能改分给自己的子分类，且提交后不能再改 */
+    $assignRows = task_check_assignment_rows($instanceId);
+    if ($assignRows) {
+        $myAssign = null;
+        foreach ($assignRows as $a) {
+            if ($a['staffId'] === (string)$staff['id'] && $a['subcategoryId'] === (string)$item['subcategory_id']) {
+                $myAssign = $a;
+                break;
+            }
+        }
+        if (!$myAssign) throw new ApiException('该子分类未分配给你', 'FORBIDDEN', 403);
+        if ($myAssign['reviewStatus'] === 'approved') {
+            throw new ApiException('该子分类已审核通过，不能继续修改');
+        }
+        if ($myAssign['status'] === 'submitted') {
+            throw new ApiException('该子分类已提交审核，不能继续修改');
+        }
+        if (task_check_assignment_submitted($instanceId, $staff['id'])) {
+            throw new ApiException('你已提交本期任务，不能继续修改');
+        }
+    }
+
+    $requiresPhoto = !empty($item['requires_photo']);
+    $result = null;
+    $photos = array();
+    if ($requiresPhoto) {
+        $photos = array_slice(task_clean_images(isset($in['photos']) ? $in['photos'] : array()), 0, 9);
+    } else {
+        $result = in_str($in, 'result', 6) === 'pass' ? 'pass' : null;
+    }
+    $note = in_str($in, 'note', 500, '');
+
+    $empty = ($result === null && !$photos && $note === '');
+    if ($empty) {
+        $del = db()->prepare("DELETE FROM task_check_answers WHERE instance_id = ? AND item_id = ? AND staff_id = ? AND status = 'draft'");
+        $del->execute(array($instanceId, $itemId, $staff['id']));
+        return array('ok' => true, 'answered' => false);
+    }
+
+    $ins = db()->prepare('INSERT INTO task_check_answers (instance_id, item_id, staff_id, result, photos_json, note, status, submitted_at, created_at, updated_at)
+        VALUES (?,?,?,?,?,?,?,NULL,?,?)
+        ON DUPLICATE KEY UPDATE result = VALUES(result), photos_json = VALUES(photos_json), note = VALUES(note), status = \'draft\', submitted_at = NULL, updated_at = VALUES(updated_at)');
+    $ins->execute(array(
+        $instanceId,
+        $itemId,
+        $staff['id'],
+        $result,
+        $photos ? json_encode($photos, JSON_UNESCAPED_UNICODE) : null,
+        $note,
+        'draft',
+        now_dt(),
+        now_dt()
+    ));
+    return array('ok' => true, 'answered' => true, 'result' => $result, 'photos' => $photos);
+}
+
+/* 统一提交：草稿答案标记为已提交，返图取全部题目照片；无拍照题时自动通过 */
+/* 按子分类分配的任务提交：本人负责的子分类全部提交后，等所有负责人完成才流转 */
+function task_check_submit_assignment($row, $staff, $assignRows)
+{
+    $id = (int)$row['id'];
+    if ($row['status'] === 'approved') throw new ApiException('该期任务已审核通过，无需重复提交');
+    if ($row['status'] === 'submitted') throw new ApiException('该任务已提交，待审核');
+    if (empty($row['published_at'])) throw new ApiException('任务尚未到发布时间，暂不能提交');
+
+    $mine = array();
+    foreach ($assignRows as $a) {
+        if ($a['staffId'] === (string)$staff['id']) $mine[] = $a;
+    }
+    if (!$mine) throw new ApiException('该任务未分配给你', 'FORBIDDEN', 403);
+    if (task_check_assignment_submitted($id, $staff['id'])) throw new ApiException('你已提交本期任务');
+
+    task_checklist_mark_submitted($id, $staff['id']);
+    task_check_mark_assignment_submitted($id, $staff['id']);
+
+    $remaining = task_check_remaining_assignments($id);
+    if ($remaining > 0) {
+        db()->prepare('UPDATE task_instances SET updated_at = ? WHERE id = ?')->execute(array(now_dt(), $id));
+        audit_log('提交子分类任务', $row['title'], $row['period_date'] . ' · ' . $staff['name'] . '，等待其他负责人');
+        return task_instance_out(task_instance_by_id($id));
+    }
+
+    $images = task_check_assignment_photos($id);
+    $st = db()->prepare("UPDATE task_instances SET status = 'submitted', submitter_id = ?, submitter_name = '按子分类提交', submitted_at = ?, images_json = ?, reviewed_by = '', reviewer_id = NULL, reviewed_at = NULL, reject_reason = '', updated_at = ? WHERE id = ? AND status IN ('pending','rejected','overdue')");
+    $st->execute(array($staff['id'], now_dt(), json_encode($images, JSON_UNESCAPED_UNICODE), now_dt(), $id));
+    if ($st->rowCount() === 0) throw new ApiException('该任务状态已变化，请刷新后重试');
+    if (function_exists('feishu_cancel_task_pending')) feishu_cancel_task_pending($id);
+    audit_log('子分类任务全部提交', $row['title'], $row['period_date'] . ' · 全体负责人已提交');
+    $fresh = task_instance_by_id($id);
+    notify_super_task_submitted($fresh, $staff, array('merged' => true, 'imageCount' => count($images), 'mode' => 'upload'));
+    return task_instance_out($fresh);
+}
+
+/* 统一提交：有子分类分配时按分配提交；否则走普通任务提交 */
+function api_task_check_submit($in)
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+
+    $id = (int)in_str($in, 'id', 20);
+    if ($id <= 0) $id = (int)in_str($in, 'instanceId', 20);
+    $row = task_instance_by_id($id);
+    if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
+    if (!task_checklist_tables_ready() || !task_checklist_enabled($row['template_id'])) {
+        throw new ApiException('该任务未配置检查题库，请按普通任务提交');
+    }
+    $info = store_info();
+    if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
+    if ($row['tpl_status'] !== 'enabled') throw new ApiException('该任务已停用，无法提交');
+
+    /* 未全部完成时禁止提交，防止绕过前端直接调接口 */
+    task_checklist_ensure_complete($id, $staff['id'], $row['template_id']);
+
+    $assignRows = task_check_assignment_rows($id);
+    /* 未做子分类分配、但由本人整单提交的题库任务：自动按子分类落分配记录，
+       这样审批页可以把每条子任务拆开逐条通过/驳回。全员任务保持原有多人提交逻辑。 */
+    if (!$assignRows && $row['completion_scope'] !== 'all'
+        && (empty($row['assignee_id']) || (string)$row['assignee_id'] === (string)$staff['id'])
+        && task_check_assignments_ready()) {
+        $cfg = task_checklist_config($row['template_id']);
+        if (!empty($cfg['subcategories'])) {
+            $db = db();
+            $ownTx = !$db->inTransaction();
+            if ($ownTx) $db->beginTransaction();
+            try {
+                $ins = $db->prepare("INSERT INTO task_check_assignments (instance_id, subcategory_id, staff_id, assigned_by, status, submitted_at, created_at, updated_at)
+                    VALUES (?,?,?,?, 'assigned', NULL, ?, ?)
+                    ON DUPLICATE KEY UPDATE staff_id = VALUES(staff_id), assigned_by = VALUES(assigned_by), updated_at = VALUES(updated_at)");
+                foreach ($cfg['subcategories'] as $sub) {
+                    $ins->execute(array($id, $sub['id'], $staff['id'], isset($staff['id']) ? $staff['id'] : '', now_dt(), now_dt()));
+                }
+                if ($ownTx) $db->commit();
+            } catch (Exception $e) {
+                if ($ownTx && $db->inTransaction()) $db->rollBack();
+                throw $e;
+            }
+            $assignRows = task_check_assignment_rows($id);
+        }
+    }
+    if ($assignRows) return task_check_submit_assignment($row, $staff, $assignRows);
+    return api_task_employee_submit(array('id' => $id));
+}
+
+/* ---------------- 按题库子分类分配（店长 / 店助） ---------------- */
+
+function task_check_assign_manager()
+{
+    $acc = require_login();
+    $staff = staff_by_id($acc['staff_id']);
+    if (!$staff) throw new ApiException('未找到档案', 'NOT_FOUND', 404);
+    $position = normalize_position($staff['position']);
+    if (!in_array($position, array('店长', '店助'), true)) {
+        throw new ApiException('仅店长或店助可分配任务', 'FORBIDDEN', 403);
+    }
+    return $staff;
+}
+
+/* 分配目标校验：题库任务、本门店、非分组、迁移已执行 */
+function task_check_assign_instance($in)
+{
+    $id = (int)in_str($in, 'id', 20);
+    if ($id <= 0) $id = (int)in_str($in, 'instanceId', 20);
+    $row = task_instance_by_id($id);
+    if (!$row) throw new ApiException('任务不存在', 'NOT_FOUND', 404);
+    $info = store_info();
+    if (!task_store_match($row, $info['code'])) throw new ApiException('该任务不属于本门店', 'FORBIDDEN', 403);
+    if (!task_checklist_tables_ready() || !task_checklist_enabled($row['template_id'])) {
+        throw new ApiException('该任务未配置检查题库，不支持按子分类分配');
+    }
+    if (task_children($row['template_id'])) throw new ApiException('分组母任务不支持单独分配');
+    if (!task_check_assignments_ready()) throw new ApiException('请先执行 20261207_task_check_assignments.sql 迁移');
+    return $row;
+}
+
+/* 分配弹层所需信息：子分类、当前分配、完成方式 */
+function api_task_check_assign_info($in)
+{
+    task_check_assign_manager();
+    $row = task_check_assign_instance($in);
+    $cfg = task_checklist_config($row['template_id']);
+    $assignRows = task_check_assignment_rows($row['id']);
+    $bySub = array();
+    foreach ($assignRows as $a) $bySub[$a['subcategoryId']] = $a;
+
+    $subs = array();
+    foreach ($cfg['subcategories'] as $s) {
+        $sid = (string)$s['id'];
+        $a = isset($bySub[$sid]) ? $bySub[$sid] : null;
+        $subs[] = array(
+            'id' => $sid,
+            'name' => $s['name'],
+            'itemCount' => count($s['items']),
+            'staffId' => $a ? $a['staffId'] : '',
+            'staffName' => $a ? $a['staffName'] : '',
+            'status' => $a ? $a['status'] : '',
+            'submittedAt' => $a ? $a['submittedAt'] : ''
+        );
+    }
+
+    $assigneeName = '';
+    if (!empty($row['assignee_id'])) {
+        $assigneeName = display_name(isset($row['assignee_name']) ? $row['assignee_name'] : '', isset($row['assignee_nickname']) ? $row['assignee_nickname'] : '');
+    }
+    return array(
+        'instance' => task_instance_out($row),
+        'scope' => isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any',
+        'assigneeId' => isset($row['assignee_id']) ? (string)$row['assignee_id'] : '',
+        'assigneeName' => $assigneeName,
+        'subcategories' => $subs,
+        'hasAssignments' => count($assignRows) > 0,
+        'locked' => in_array($row['status'], array('submitted', 'approved'), true),
+        'status' => $row['status'],
+        'statusLabel' => task_status_label($row['status'])
+    );
+}
+
+/* 保存分配：整体分配（一名员工做全部）或按子分类分配（多个员工分担） */
+function api_task_check_assign($in)
+{
+    $staff = task_check_assign_manager();
+    $row = task_check_assign_instance($in);
+    $id = (int)$row['id'];
+    if (in_array($row['status'], array('submitted', 'approved'), true)) {
+        throw new ApiException('该任务已提交或已完成，不能修改分配');
+    }
+    $scope = isset($row['completion_scope']) && $row['completion_scope'] === 'all' ? 'all' : 'any';
+    $mode = in_str($in, 'mode', 20);
+    if ($mode === '') $mode = 'subcategories';
+    $info = store_info();
+
+    /* 整体分配：指定一名员工完成全部子分类；全员任务保持全员提交 */
+    if ($mode === 'whole') {
+        if ($scope === 'all') {
+            db()->prepare('DELETE FROM task_check_assignments WHERE instance_id = ?')->execute(array($id));
+            db()->prepare('UPDATE task_instances SET assignee_id = \'\', updated_at = ? WHERE id = ?')->execute(array(now_dt(), $id));
+            audit_log('保持全员任务', $row['title'], $row['period_date'] . '：全员提交');
+            return array('ok' => true, 'mode' => 'whole', 'scope' => 'all', 'instance' => task_instance_out(task_instance_by_id($id)));
+        }
+        $assigneeId = in_str($in, 'assigneeId', 16);
+        if ($assigneeId === '') throw new ApiException('请选择分配对象');
+        $target = task_validate_assignee($assigneeId, $row['store_codes'], $info['code']);
+        $newName = display_name($target['name'], isset($target['nickname']) ? $target['nickname'] : '');
+
+        db()->prepare('DELETE FROM task_check_assignments WHERE instance_id = ?')->execute(array($id));
+        db()->prepare('UPDATE task_instances SET assignee_id = ?, updated_at = ? WHERE id = ?')->execute(array($assigneeId, now_dt(), $id));
+        db()->prepare("DELETE FROM task_submissions WHERE instance_id = ? AND status IN ('pending','rejected','overdue')")->execute(array($id));
+
+        audit_log('整体分配任务', $row['title'], $row['period_date'] . '：' . $newName);
+        push_message(
+            $assigneeId,
+            'task',
+            '收到分配的任务',
+            $row['title'] . '（' . $row['period_date'] . '），已整体分配给你，请完成全部子分类。',
+            'tasks.html',
+            $row['template_id']
+        );
+        return array('ok' => true, 'mode' => 'whole', 'scope' => 'any', 'assigneeId' => $assigneeId, 'instance' => task_instance_out(task_instance_by_id($id)));
+    }
+
+    /* 按子分类分配：只支持「任意一人提交」的任务，全员任务不能拆分 */
+    if ($scope === 'all') throw new ApiException('全员任务不支持按子分类分配，请保持全员提交');
+    $pairs = isset($in['assignments']) && is_array($in['assignments']) ? $in['assignments'] : array();
+    $cfg = task_checklist_config($row['template_id']);
+    $subIndex = array();
+    foreach ($cfg['subcategories'] as $s) $subIndex[(string)$s['id']] = $s;
+
+    $clean = array();
+    $names = array();
+    foreach ($pairs as $p) {
+        $sid = isset($p['subcategoryId']) ? trim((string)$p['subcategoryId']) : '';
+        $staffId = isset($p['staffId']) ? trim((string)$p['staffId']) : '';
+        if ($sid === '' && $staffId === '') continue;
+        if ($sid === '' || $staffId === '') throw new ApiException('子分类与执行人都必须选择');
+        if (!isset($subIndex[$sid])) throw new ApiException('子分类不存在或已停用');
+        if (isset($clean[$sid])) throw new ApiException('同一子分类只能分配给一名员工');
+        $target = task_validate_assignee($staffId, $row['store_codes'], $info['code']);
+        $staffName = display_name($target['name'], isset($target['nickname']) ? $target['nickname'] : '');
+        $clean[$sid] = array('staffId' => $staffId, 'name' => $staffName, 'subName' => $subIndex[$sid]['name']);
+        if (!isset($names[$staffId])) $names[$staffId] = array('name' => $staffName, 'subs' => array());
+        $names[$staffId]['subs'][] = $subIndex[$sid]['name'];
+    }
+    if (!$clean) throw new ApiException('请至少给一个子分类指定执行人');
+
+    $db = db();
+    $ownTx = !$db->inTransaction();
+    if ($ownTx) $db->beginTransaction();
+    try {
+        $db->prepare('DELETE FROM task_check_assignments WHERE instance_id = ?')->execute(array($id));
+        $ins = $db->prepare("INSERT INTO task_check_assignments (instance_id, subcategory_id, staff_id, assigned_by, status, submitted_at, created_at, updated_at)
+            VALUES (?,?,?,?, 'assigned', NULL, ?, ?)");
+        foreach ($clean as $sid => $c) {
+            $ins->execute(array($id, $sid, $c['staffId'], $staff['id'], now_dt(), now_dt()));
+        }
+        /* 拆分后不再保留整单指派人，避免重复可见 */
+        $db->prepare('UPDATE task_instances SET assignee_id = \'\', updated_at = ? WHERE id = ?')->execute(array(now_dt(), $id));
+        $db->prepare("DELETE FROM task_submissions WHERE instance_id = ? AND status IN ('pending','rejected','overdue')")->execute(array($id));
+        if ($ownTx) $db->commit();
+    } catch (Exception $e) {
+        if ($ownTx && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+
+    $summary = array();
+    foreach ($names as $sid => $n) $summary[] = $n['name'] . '：' . implode('、', $n['subs']);
+    audit_log('按子分类分配任务', $row['title'], $row['period_date'] . ' · ' . implode('；', $summary));
+    foreach ($names as $staffId => $n) {
+        push_message(
+            $staffId,
+            'task',
+            '收到按子分类分配的任务',
+            $row['title'] . '（' . $row['period_date'] . '），你负责：' . implode('、', $n['subs']) . '，请在任务页完成。',
+            'tasks.html',
+            $row['template_id']
+        );
+    }
+
+    return array(
+        'ok' => true,
+        'mode' => 'subcategories',
+        'assignments' => task_check_assignment_rows($id),
+        'instance' => task_instance_out(task_instance_by_id($id))
+    );
+}
+
+/* ---------------- 后台：题库维护 ---------------- */
+
+function api_task_admin_checklist_get($in)
+{
+    require_admin();
+    $tid = in_str($in, 'templateId', 24);
+    $tpl = task_template_row($tid);
+    if (!$tpl) throw new ApiException('任务模板不存在', 'NOT_FOUND', 404);
+    if ((string)$tpl['parent_id'] !== '') throw new ApiException('子分类只能维护在母任务下');
+    return array(
+        'templateId' => $tid,
+        'title' => $tpl['title'],
+        'subcategories' => task_checklist_config($tid)['subcategories']
+    );
+}
+
+function api_task_admin_checklist_save($in)
+{
+    require_admin();
+    if (!task_checklist_tables_ready()) throw new ApiException('请先执行 20261207_task_checklist.sql 迁移');
+    if (!task_db_has_column('task_check_items', 'link_url')) {
+        throw new ApiException('请先执行 20261209_task_item_link_subtask_review.sql 迁移');
+    }
+
+    $tid = in_str($in, 'templateId', 24);
+    $tpl = task_template_row($tid);
+    if (!$tpl) throw new ApiException('任务模板不存在', 'NOT_FOUND', 404);
+    if ((string)$tpl['parent_id'] !== '') throw new ApiException('子分类只能维护在母任务下');
+    if (task_children($tid)) throw new ApiException('该任务已有子任务，不能同时使用检查题库；请先删除子任务');
+
+    $subsIn = isset($in['subcategories']) && is_array($in['subcategories']) ? $in['subcategories'] : array();
+    if (count($subsIn) > 20) throw new ApiException('子分类最多 20 个');
+    if (!$subsIn) throw new ApiException('请至少添加 1 个子分类');
+
+    $norm = array();
+    $itemTotal = 0;
+    foreach ($subsIn as $s) {
+        $name = isset($s['name']) ? trim((string)$s['name']) : '';
+        $nameLen = function_exists('mb_strlen') ? mb_strlen($name, 'UTF-8') : strlen($name);
+        if ($name === '') throw new ApiException('请填写子分类名称');
+        if ($nameLen > 60) throw new ApiException('子分类名称不能超过 60 个字');
+        $itemsIn = isset($s['items']) && is_array($s['items']) ? $s['items'] : array();
+        if (!$itemsIn) throw new ApiException('子分类「' . $name . '」至少添加 1 道题');
+        if (count($itemsIn) > 100) throw new ApiException('每个子分类最多 100 道题');
+        $items = array();
+        foreach ($itemsIn as $it) {
+            $title = isset($it['title']) ? trim((string)$it['title']) : '';
+            $tlen = function_exists('mb_strlen') ? mb_strlen($title, 'UTF-8') : strlen($title);
+            if ($title === '') throw new ApiException('子分类「' . $name . '」有题目未填写名称');
+            if ($tlen > 200) throw new ApiException('题目名称不能超过 200 个字');
+            $desc = isset($it['description']) ? trim((string)$it['description']) : '';
+            $link = isset($it['linkUrl']) ? trim((string)$it['linkUrl']) : '';
+            if ($link !== '' && !preg_match('#^https?://#i', $link)) {
+                throw new ApiException('题目「' . $title . '」的关联链接必须以 http:// 或 https:// 开头');
+            }
+            if (function_exists('mb_strlen') && mb_strlen($link, 'UTF-8') > 500) {
+                throw new ApiException('关联链接不能超过 500 个字符');
+            }
+            $items[] = array(
+                'id' => isset($it['id']) ? trim((string)$it['id']) : '',
+                'title' => $title,
+                'description' => $desc,
+                'linkUrl' => $link,
+                'requiresPhoto' => !empty($it['requiresPhoto']),
+                'sampleImages' => task_clean_sample_images(isset($it['sampleImages']) ? $it['sampleImages'] : array())
+            );
+            $itemTotal++;
+        }
+        $norm[] = array(
+            'id' => isset($s['id']) ? trim((string)$s['id']) : '',
+            'name' => $name,
+            'items' => $items
+        );
+    }
+
+    $db = db();
+    $ownTx = !$db->inTransaction();
+    if ($ownTx) $db->beginTransaction();
+    try {
+        $keepSubs = array();
+        $keepItems = array();
+        foreach ($norm as $si => $sub) {
+            $subId = $sub['id'];
+            if ($subId !== '') {
+                $chk = $db->prepare('SELECT id FROM task_subcategories WHERE id = ? AND template_id = ?');
+                $chk->execute(array($subId, $tid));
+                if (!$chk->fetchColumn()) $subId = '';
+            }
+            if ($subId === '') $subId = task_checklist_next_subcategory_id();
+            $ins = $db->prepare("INSERT INTO task_subcategories (id, template_id, name, sort_order, status, created_at, updated_at)
+                VALUES (?,?,?,?, 'enabled', ?, ?)
+                ON DUPLICATE KEY UPDATE name = VALUES(name), sort_order = VALUES(sort_order), status = 'enabled', updated_at = VALUES(updated_at)");
+            $ins->execute(array($subId, $tid, $sub['name'], $si, now_dt(), now_dt()));
+            $keepSubs[] = $subId;
+
+            foreach ($sub['items'] as $ii => $it) {
+                $itemId = $it['id'];
+                if ($itemId !== '') {
+                    $chk = $db->prepare('SELECT id FROM task_check_items WHERE id = ? AND template_id = ?');
+                    $chk->execute(array($itemId, $tid));
+                    if (!$chk->fetchColumn()) $itemId = '';
+                }
+                if ($itemId === '') $itemId = task_checklist_next_item_id();
+                $sampleJson = $it['sampleImages'] ? json_encode($it['sampleImages'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
+                $insItem = $db->prepare("INSERT INTO task_check_items (id, template_id, subcategory_id, title, description, link_url, requires_photo, sample_images_json, sort_order, status, created_at, updated_at)
+                    VALUES (?,?,?,?,?,?,?,?,?, 'enabled', ?, ?)
+                    ON DUPLICATE KEY UPDATE subcategory_id = VALUES(subcategory_id), title = VALUES(title), description = VALUES(description), link_url = VALUES(link_url), requires_photo = VALUES(requires_photo), sample_images_json = VALUES(sample_images_json), sort_order = VALUES(sort_order), status = 'enabled', updated_at = VALUES(updated_at)");
+                $insItem->execute(array($itemId, $tid, $subId, $it['title'], $it['description'] !== '' ? $it['description'] : null, $it['linkUrl'], $it['requiresPhoto'] ? 1 : 0, $sampleJson, $ii, now_dt(), now_dt()));
+                $keepItems[] = $itemId;
+            }
+        }
+
+        if ($keepSubs) {
+            $ph = implode(',', array_fill(0, count($keepSubs), '?'));
+            $args = array_merge(array(now_dt(), $tid), $keepSubs);
+            $db->prepare("UPDATE task_subcategories SET status = 'disabled', updated_at = ? WHERE template_id = ? AND id NOT IN ($ph)")->execute($args);
+        } else {
+            $db->prepare("UPDATE task_subcategories SET status = 'disabled', updated_at = ? WHERE template_id = ?")->execute(array(now_dt(), $tid));
+        }
+        if ($keepItems) {
+            $ph = implode(',', array_fill(0, count($keepItems), '?'));
+            $args = array_merge(array(now_dt(), $tid), $keepItems);
+            $db->prepare("UPDATE task_check_items SET status = 'disabled', updated_at = ? WHERE template_id = ? AND id NOT IN ($ph)")->execute($args);
+        } else {
+            $db->prepare("UPDATE task_check_items SET status = 'disabled', updated_at = ? WHERE template_id = ?")->execute(array(now_dt(), $tid));
+        }
+
+        if ($ownTx) $db->commit();
+    } catch (Exception $e) {
+        if ($ownTx && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+
+    audit_log('维护任务检查题库', $tpl['title'], count($keepSubs) . ' 个子分类 / ' . $itemTotal . ' 道题');
+    $cfg = task_checklist_config($tid);
+    return array('templateId' => $tid, 'subcategories' => $cfg['subcategories']);
 }

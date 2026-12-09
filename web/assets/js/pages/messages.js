@@ -379,6 +379,8 @@
         }
         UI.openModal({ title: '通知详情', body: body, footer: footer });
         /* 详情读取会记录已读：同步角标与轮播（未读通知屏可能因此移除） */
+        Layout.invalidateUnread('notice');
+        api.invalidate('notice.bar:');
         Layout.refreshNoticeUnread();
         Layout.refreshBanner();
       }).catch(function (e) { UI.toast(e.message, 'error'); });
@@ -395,6 +397,7 @@
             onclick: function () {
               api.messageReadAll().then(function () {
                 UI.toast('已全部标记为已读', 'success');
+                Layout.invalidateUnread('message');
                 Layout.refreshMessageUnread();
                 load();
               }).catch(function (e) { UI.toast(e.message, 'error'); });
@@ -515,6 +518,7 @@
       };
       if (m.read) { go(); return; }
       api.messageRead(m.id).then(function () {
+        Layout.invalidateUnread('message');
         Layout.refreshMessageUnread();
         go();
       }).catch(function (e) { UI.toast(e.message, 'error'); });
@@ -523,6 +527,7 @@
     /* 匿名反馈往来：超管与提交人都可查看并继续回复；界面不显示任何人员身份 */
     function openFeedback(id) {
       api.feedbackThread(id).then(function (d) {
+        Layout.invalidateUnread('message');
         Layout.refreshMessageUnread();
         var listBox = U.el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
         var input = U.el('textarea', {
@@ -576,6 +581,7 @@
           }).then(function (res) {
             d = res;
             paint();
+            Layout.invalidateUnread('message');
             Layout.refreshMessageUnread();
             UI.toast('已回复');
           }).catch(function (e) {
@@ -597,6 +603,7 @@
         state.peer = res.thread || t;
         state.messages = res.messages || [];
         paintThread();
+        Layout.invalidateUnread('message');
         Layout.refreshMessageUnread();
         api.messageThreads().then(function (r) {
           state.threads = r.list || [];

@@ -3,19 +3,19 @@ Options -Indexes
 DirectoryIndex index.html
 
 <IfModule mod_authz_core.c>
-  <FilesMatch "^(config\.php|config\.sample\.php|schema\.sql|migrate_positions\.sql|migrate_shift\.sql|migrate_notices\.sql|migrate_tasks\.sql|.*\.md)$">
+  <FilesMatch "^(config\.php|config\.sample\.php|config\.order-sync\.php|config\.hr-sync\.php|schema\.sql|migrate_positions\.sql|migrate_shift\.sql|migrate_notices\.sql|migrate_tasks\.sql|.*\.md)$">
     Require all denied
   </FilesMatch>
-  <FilesMatch "^(bootstrap|auth_actions|staff_actions|salary_actions|score_actions|leave_actions|shift_actions|notice_actions|task_actions|public_actions|settings_actions|file_actions|demo|api_routes)\.php$">
+  <FilesMatch "^(bootstrap|auth_actions|staff_actions|salary_actions|score_actions|leave_actions|shift_actions|notice_actions|task_actions|public_actions|settings_actions|file_actions|demo|api_routes|order_sync|order_sync_actions|hr_sync|hr_sync_actions)\.php$">
     Require all denied
   </FilesMatch>
 </IfModule>
 <IfModule !mod_authz_core.c>
-  <FilesMatch "^(config\.php|config\.sample\.php|schema\.sql|migrate_positions\.sql|migrate_shift\.sql|migrate_notices\.sql|migrate_tasks\.sql|.*\.md)$">
+  <FilesMatch "^(config\.php|config\.sample\.php|config\.order-sync\.php|config\.hr-sync\.php|schema\.sql|migrate_positions\.sql|migrate_shift\.sql|migrate_notices\.sql|migrate_tasks\.sql|.*\.md)$">
     Order allow,deny
     Deny from all
   </FilesMatch>
-  <FilesMatch "^(bootstrap|auth_actions|staff_actions|salary_actions|score_actions|leave_actions|shift_actions|notice_actions|task_actions|settings_actions|file_actions|demo|api_routes)\.php$">
+  <FilesMatch "^(bootstrap|auth_actions|staff_actions|salary_actions|score_actions|leave_actions|shift_actions|notice_actions|task_actions|settings_actions|file_actions|demo|api_routes|order_sync|order_sync_actions|hr_sync|hr_sync_actions)\.php$">
     Order allow,deny
     Deny from all
   </FilesMatch>

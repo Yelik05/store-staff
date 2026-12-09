@@ -1,0 +1,497 @@
+/* order-query.css — 顾客取餐进度
+   视觉不另起一套：颜色、圆角、阴影、字号、按钮、徽标全部复用
+   theme.css / base.css / v10.css 的员工端变量与组件。 */
+
+body[data-page="order-query"] {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.q-page {
+  max-width: 480px;
+  margin: 0 auto;
+  min-height: 100vh;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* 红色头图：与员工端门店订单页同一套渐变、内边距和标题层级 */
+.q-hero {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  padding: 18px 20px 40px;
+  color: #fff;
+  background: var(--v10-hero);
+  text-align: left;
+}
+
+.q-hero-mark {
+  position: absolute;
+  right: -100px;
+  top: -86px;
+  width: 340px;
+  height: 307px;
+  opacity: .14;
+  pointer-events: none;
+  user-select: none;
+  filter: brightness(0) invert(1);
+}
+
+.q-hero-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.q-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+
+.q-brand img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  filter: brightness(0) invert(1);
+}
+
+.q-hero-store {
+  overflow: hidden;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, .28);
+  color: rgba(255, 255, 255, .82);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-hero h1 {
+  position: relative;
+  z-index: 1;
+  margin: 12px 0 0;
+  color: #fff;
+  font-family: var(--sans);
+  font-size: clamp(30px, 5vw, 38px);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: .02em;
+}
+
+.q-sub {
+  position: relative;
+  z-index: 1;
+  margin: 9px 0 0;
+  color: rgba(255, 255, 255, .76);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: .02em;
+}
+
+/* 白色内容层：上圆角、轻微上叠，滚动从圆角处开始 */
+.q-main {
+  position: relative;
+  z-index: 2;
+  margin-top: -28px;
+  padding: 22px 16px calc(30px + var(--safe-bottom));
+  background: var(--bg);
+  border-radius: 28px 28px 0 0;
+  box-shadow: 0 -1px 0 rgba(255, 255, 255, .42);
+  min-height: 60vh;
+}
+
+/* 卡片：.card 提供表面/描边，变量提供圆角与阴影 */
+.q-page .card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.q-card {
+  padding: 16px;
+}
+
+.q-label {
+  margin-bottom: 8px;
+}
+
+.q-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.q-input {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.q-btn {
+  flex: 0 0 auto;
+  min-width: 76px;
+  min-height: 42px;
+  padding: 0 16px;
+}
+
+.q-tip {
+  margin: 10px 0 0;
+}
+
+.q-error {
+  margin: 14px 0 0;
+  text-align: center;
+}
+
+.q-error[hidden] {
+  display: none;
+}
+
+/* 进度分区标题：section-head + section-title */
+.q-progress-head {
+  margin-top: 18px;
+}
+
+.q-link {
+  flex: 0 0 auto;
+}
+
+/* 最新一单：白底员工端卡片，红色只做取餐号与状态信号 */
+.q-hero-card {
+  padding: 18px;
+  overflow: hidden;
+}
+
+.q-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.q-hero-label {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .08em;
+}
+
+.q-status-pill {
+  background: var(--brand-soft);
+  color: var(--red-ink);
+  border: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.q-status-pill.is-served,
+.q-status-pill.is-completed {
+  background: var(--ok-tint);
+  color: var(--ok);
+}
+
+.q-status-pill.is-cancelled,
+.q-status-pill.is-refunded {
+  background: var(--bad-tint);
+  color: var(--bad);
+}
+
+.q-status-pill.is-pending {
+  background: var(--warn-tint);
+  color: var(--warn);
+}
+
+.q-pickup-label {
+  margin-top: 18px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.q-pickup {
+  margin-top: 2px;
+  color: var(--red);
+  font-size: 56px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: .04em;
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+.q-ahead {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.q-live {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--red-line);
+  border-radius: var(--r-btn);
+  background: var(--brand-soft);
+  color: var(--red-ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* 广告位：宽度撑满内容区，圆角/阴影与卡片一致，图片按原比例自适应 */
+.q-banner {
+  display: block;
+  margin: 0 0 14px;
+  overflow: hidden;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.q-banner[hidden] {
+  display: none;
+}
+
+.q-banner img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}
+
+/* 顾客页弹层：确保历史订单详情可见（沿用员工端弹层结构） */
+body[data-page="order-query"] .modal-mask.show {
+  opacity: 1;
+}
+
+body[data-page="order-query"] .modal-mask.show .modal {
+  opacity: 1;
+  transform: none;
+}
+
+/* 本单信息：info-list / info-row / card-title 均来自员工端 */
+.q-info-card {
+  padding: 16px;
+}
+
+.q-info-section + .q-info-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-2);
+}
+
+.q-info-card .card-title {
+  margin-bottom: 4px;
+}
+
+.q-info-total .info-value {
+  color: var(--red);
+  font-weight: 700;
+}
+
+/* 历史订单 */
+.q-muted {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.q-history-list {
+  display: grid;
+  gap: 14px;
+}
+
+.q-history-list .q-order {
+  margin-bottom: 0;
+}
+
+.q-order {
+  padding: 14px 16px;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.q-order:active {
+  border-color: var(--red-line);
+  box-shadow: var(--shadow-row);
+}
+
+.q-order-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.q-order-time {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.q-order-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  flex-wrap: wrap;
+}
+
+.q-items {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line-2);
+}
+
+.q-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.q-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-item-qty {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.q-order-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.q-pay {
+  color: var(--red);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.q-more {
+  margin-top: 5px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.q-history-empty {
+  margin: 0;
+  padding: 24px 10px;
+  text-align: center;
+  color: var(--ink-3);
+}
+
+.q-empty {
+  padding: 32px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+.q-footer {
+  margin-top: 28px;
+  color: var(--ink-3);
+  font-size: 11px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+.q-footer p {
+  margin: 2px 0;
+}
+
+/* 详情弹窗：沿用同一套变量，不引入新色值 */
+.q-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.q-detail-amount {
+  color: var(--red);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.q-detail-meta {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.q-detail-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-2);
+}
+
+.q-detail-title {
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.q-detail-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.q-detail-item-name {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.q-detail-item-amount {
+  flex: 0 0 auto;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 380px) {
+  .q-pickup {
+    font-size: 48px;
+  }
+}

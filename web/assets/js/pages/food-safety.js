@@ -87,7 +87,7 @@
     },
     {
       page: 'fs-health', type: 'health', title: '员工健康证公示', icon: 'shield',
-      desc: '展示健康证与核验图片'
+      desc: '展示健康证、核验图片与门店执照证件'
     }
   ];
 
@@ -198,6 +198,7 @@
 
   /* ---------- 模块页 ---------- */
   MODULES.forEach(function (m) {
+    if (m.type === 'inspection') return; /* 巡检页由 food-safety-inspection.js 独立注册 */
     window.Pages[m.page] = function () {
       if (m.type === 'health') renderHealth(m);
       else renderModule(m);
@@ -294,7 +295,11 @@
       listWrap.appendChild(U.el('div', { class: 'fs-empty', text: '正在读取记录…' }));
       var params = { type: m.type };
       if (m.monthFilter && monthInput && monthInput.value) params.month = monthInput.value;
-      api.foodSafetyList(params).then(function (res) {
+      var ses = Auth.current() || {};
+      var key = 'foodSafety.list:' + (ses.accountId || ses.staffId || '') + ':' + m.type + ':' + (params.month || '');
+      api.cached(key, 30000, function () {
+        return api.foodSafetyList(params);
+      }).then(function (res) {
         setList((res && res.list) || []);
       }).catch(function () {
         statusText.textContent = '读取失败';
@@ -318,9 +323,7 @@
       if (m.type === 'oil') { setOilTable(list); return; }
       if (m.type === 'filter') { setFilterGroups(list); return; }
       statusText.textContent = '共 ' + list.length + ' 条 · 最近 ' + shortDate(list[0].date);
-      list.forEach(function (r) {
-        listWrap.appendChild(recordRow(m, r, load));
-      });
+      UI.renderChunked(listWrap, list, function (r) { return recordRow(m, r, load); }, { chunk: 15 });
     }
 
     /* 滤芯更换：按滤芯名称分组展示 */
@@ -385,6 +388,7 @@
             }).then(function (yes) {
               if (!yes) return;
               deleteIds(g.ids).then(function () {
+                api.invalidate('foodSafety.list:');
                 UI.toast('已删除');
                 load();
               }).catch(function (err) { UI.toast((err && err.message) || '删除失败', 'error'); });
@@ -561,6 +565,7 @@
         return api.foodSafetySave(payload);
       }).then(function () {
         UI.btnLoading(saveBtn, false);
+        api.invalidate('foodSafety.list:');
         UI.toast('记录已保存', 'success');
         form.reset();
         m.fields.forEach(function (f) {
@@ -667,6 +672,7 @@
         }).then(function (yes) {
           if (!yes) return;
           api.foodSafetyRemove({ type: m.type, id: r.id }).then(function () {
+            api.invalidate('foodSafety.list:');
             UI.toast('已删除');
             if (onDeleted) onDeleted();
           }).catch(function (err) { UI.toast((err && err.message) || '删除失败', 'error'); });
@@ -688,6 +694,7 @@
         }).then(function (yes) {
           if (!yes) return;
           api.foodSafetyScrap({ type: m.type, id: r.id }).then(function () {
+            api.invalidate('foodSafety.list:');
             UI.toast('已报废');
             if (onDeleted) onDeleted();
           }).catch(function (err) { UI.toast((err && err.message) || '报废失败', 'error'); });
@@ -758,6 +765,10 @@
         }
       }));
     });
+
+    var licenseBlock = buildLicenseCard();
+    content.appendChild(licenseBlock.el);
+    licenseBlock.load();
 
     content.appendChild(U.el('div', { class: 'card fs-card' }, [
       U.el('div', { class: 'card-head' }, [
@@ -858,5 +869,151 @@
         else UI.imageViewer({ url: url, title: title });
       }).catch(function () { UI.toast('文件加载失败', 'error'); });
     }
+  }
+
+  /* ---------- 执照证件公示（嵌入员工健康证公示页） ---------- */
+  function buildLicenseCard() {
+    var statusText = U.el('div', { class: 'card-sub', text: '加载中…' });
+    var roleBadge = U.el('span', { class: 'badge badge-muted', text: '只读' });
+    var grid = U.el('div', { class: 'fs-license-grid' });
+
+    var el = U.el('div', { class: 'card fs-card' }, [
+      U.el('div', { class: 'card-head' }, [
+        U.el('div', { class: 'fs-head-main' }, [
+          U.el('div', { class: 'fs-head-title' }, [
+            U.el('span', { class: 'fs-head-icon', html: UI.icon('file', 16) }),
+            U.el('span', { class: 'card-title', text: '执照证件' })
+          ]),
+          statusText
+        ]),
+        roleBadge
+      ]),
+      U.el('div', { class: 'card-body fs-license-body' }, [
+        U.el('p', { class: 'small muted', text: '营业执照与食品经营许可证公示，供门店员工随时查看。' }),
+        grid
+      ])
+    ]);
+
+    var items = [];
+
+    function openFile(key, title, kind) {
+      api.getFileUrl(key).then(function (url) {
+        if (!url) { UI.toast('文件不存在或已失效', 'error'); return; }
+        if (kind === 'pdf') UI.pdfViewer({ url: url, title: title });
+        else UI.imageViewer({ url: url, title: title });
+      }).catch(function () { UI.toast('文件加载失败', 'error'); });
+    }
+
+    function load() {
+      statusText.textContent = '加载中…';
+      grid.innerHTML = '';
+      grid.appendChild(U.el('div', { class: 'fs-empty', text: '正在读取证照信息…' }));
+      api.foodSafetyLicenseGet().then(function (res) {
+        items = (res && res.list) || [];
+        var canEdit = !!(res && res.canEdit);
+        roleBadge.textContent = canEdit ? '可编辑' : '只读';
+        roleBadge.className = 'badge ' + (canEdit ? 'badge-brand' : 'badge-muted');
+        renderGrid(canEdit);
+      }).catch(function () {
+        statusText.textContent = '读取失败';
+        grid.innerHTML = '';
+        grid.appendChild(U.el('div', { class: 'fs-empty', text: '证照信息加载失败，请稍后刷新重试' }));
+      });
+    }
+
+    function renderGrid(canEdit) {
+      grid.innerHTML = '';
+      var uploaded = items.filter(function (x) { return x.key; }).length;
+      statusText.textContent = '共 ' + items.length + ' 项 · 已上传 ' + uploaded + ' 项';
+      items.forEach(function (item) { grid.appendChild(licenseCard(item, canEdit)); });
+    }
+
+    function licenseCard(item, canEdit) {
+      var key = item.key || '';
+      var isPdf = /\.pdf$/i.test(key);
+      var btn = null;
+
+      var preview = U.el('div', { class: 'fs-license-preview' });
+      if (!key) {
+        preview.appendChild(U.el('div', { class: 'fs-license-empty', text: '暂未上传' }));
+      } else if (isPdf) {
+        preview.appendChild(U.el('div', { class: 'fs-license-doc' }, [
+          U.el('span', { class: 'fs-license-doc-icon', html: UI.icon('file', 34) }),
+          U.el('span', { class: 'small muted', text: 'PDF 证照文件' })
+        ]));
+      } else {
+        var img = U.el('img', { class: 'fs-license-img', alt: item.title });
+        api.getFileUrl(key).then(function (url) { if (url) img.src = url; }).catch(function () {});
+        preview.appendChild(img);
+      }
+      if (key) {
+        preview.classList.add('is-clickable');
+        preview.addEventListener('click', function () {
+          openFile(key, item.title, isPdf ? 'pdf' : 'image');
+        });
+      }
+
+      var meta = key
+        ? ('更新于 ' + ((item.updatedAt || '').slice(0, 16).replace('T', ' ') || '—') + (item.updatedBy ? ' · ' + item.updatedBy : ''))
+        : '仅店长可上传与更换';
+
+      var actions = U.el('div', { class: 'fs-license-actions' });
+      if (canEdit) {
+        var fileInput = U.el('input', { type: 'file', accept: 'image/*,application/pdf', style: { display: 'none' } });
+        btn = U.el('button', {
+          class: 'btn btn-primary btn-sm', type: 'button',
+          html: UI.icon('upload', 15) + '<span>' + (key ? '更换证照' : '上传证照') + '</span>',
+          onclick: function () { fileInput.click(); }
+        });
+        fileInput.addEventListener('change', function () {
+          var file = (fileInput.files || [])[0];
+          fileInput.value = '';
+          if (!file) return;
+          if (key) {
+            UI.confirm({
+              title: '更换证照',
+              message: '确认更换「' + item.title + '」？原文件将被替换。',
+              confirmText: '确认更换'
+            }).then(function (yes) { if (yes) doUpload(file); });
+          } else {
+            doUpload(file);
+          }
+        });
+        actions.appendChild(btn);
+        actions.appendChild(fileInput);
+      } else if (key) {
+        actions.appendChild(U.el('button', {
+          class: 'btn btn-ghost btn-sm', type: 'button', text: '查看证照',
+          onclick: function () { openFile(key, item.title, isPdf ? 'pdf' : 'image'); }
+        }));
+      }
+
+      function doUpload(file) {
+        UI.btnLoading(btn, true, '上传中…');
+        api.uploadFile(file, 'license', 'foodSafety').then(function (res) {
+          return api.foodSafetyLicenseSave({ type: item.type, key: res.key });
+        }).then(function () {
+          UI.btnLoading(btn, false);
+          UI.toast('证照已更新', 'success');
+          load();
+        }).catch(function (err) {
+          UI.btnLoading(btn, false);
+          UI.toast((err && err.message) || '上传失败', 'error');
+        });
+      }
+
+      return U.el('div', { class: 'fs-license-card' }, [
+        U.el('div', { class: 'fs-license-head' }, [
+          U.el('span', { class: 'fs-license-title', text: item.title }),
+          U.el('span', { class: 'badge ' + (key ? 'badge-success' : 'badge-muted'), text: key ? '已上传' : '未上传' })
+        ]),
+        preview,
+        U.el('div', { class: 'fs-license-meta', text: meta }),
+        actions
+      ]);
+    }
+
+    load();
+    return { el: el, load: load };
   }
 })();

@@ -83,12 +83,287 @@ function feishu_webhook_config()
 {
     $s = settings_data();
     $raw = isset($s['feishuWebhook']) ? $s['feishuWebhook'] : array();
-    return feishu_webhook_normalize($raw);
+    $cfg = feishu_webhook_normalize($raw);
+    $push = feishu_push_effective();
+    if (!empty($push['configured'])) {
+        $any = false;
+        $firstUrl = '';
+        foreach (feishu_push_type_defs() as $k => $def) {
+            if (isset($def['group']) && $def['group'] === 'ops') continue;
+            $c = $push['types'][$k];
+            $cfg['events'][$k] = !empty($c['enabled']);
+            $cfg['templates'][$k] = (string)$c['template'];
+            if (!empty($c['enabled'])) $any = true;
+            if ($firstUrl === '' && $c['webhookUrl'] !== '') $firstUrl = $c['webhookUrl'];
+        }
+        $cfg['enabled'] = $any;
+        if ($firstUrl !== '') $cfg['url'] = $firstUrl;
+    }
+    return $cfg;
 }
 
 function feishu_webhook_advance_minutes($cfg)
 {
     return (int)$cfg['advanceValue'] * ($cfg['advanceUnit'] === 'hour' ? 60 : 1);
+}
+
+/* ---------------- 飞书推送：按类型独立配置 ---------------- */
+
+function feishu_push_type_defs()
+{
+    return array(
+        'taskDueSoon' => array('label' => '任务临期提醒', 'event' => 'task.due_soon', 'group' => 'public'),
+        'noticePublished' => array('label' => '通知发布', 'event' => 'notices.published', 'group' => 'public'),
+        'reminderOverdue' => array('label' => '逾期待办提醒', 'event' => 'reminder.overdue', 'group' => 'public'),
+        'expiryDue' => array('label' => '效期临期提醒', 'event' => 'expiry.due_soon', 'group' => 'public'),
+        'expiryDaily' => array('label' => '效期日报', 'event' => 'expiry.daily', 'group' => 'public'),
+        'opsDue24h' => array('label' => '运营通·任务临期 24 小时', 'event' => 'ops.task.due', 'group' => 'ops', 'node' => '24h'),
+        'opsDue12h' => array('label' => '运营通·任务临期 12 小时', 'event' => 'ops.task.due', 'group' => 'ops', 'node' => '12h'),
+        'opsDue3h' => array('label' => '运营通·任务临期 3 小时', 'event' => 'ops.task.due', 'group' => 'ops', 'node' => '3h'),
+        'opsDue1h' => array('label' => '运营通·任务临期 1 小时', 'event' => 'ops.task.due', 'group' => 'ops', 'node' => '1h'),
+        'opsOverdue' => array('label' => '运营通·逾期待办', 'event' => 'ops.task.overdue', 'group' => 'ops', 'node' => 'overdue')
+    );
+}
+
+function feishu_push_defaults()
+{
+    $types = array();
+    foreach (feishu_push_type_defs() as $k => $def) {
+        $types[$k] = array(
+            'enabled' => false,
+            'targetType' => 'group',
+            'webhookUrl' => '',
+            'pushHour' => '',
+            'windowStart' => '',
+            'windowEnd' => '',
+            'template' => ''
+        );
+    }
+    return array('configured' => false, 'opsMerged' => false, 'types' => $types);
+}
+
+function feishu_push_normalize($raw)
+{
+    $base = feishu_push_defaults();
+    $raw = is_array($raw) ? $raw : array();
+    $out = array(
+        'configured' => !empty($raw['configured']),
+        'opsMerged' => !empty($raw['opsMerged']),
+        'types' => array()
+    );
+    $inTypes = isset($raw['types']) && is_array($raw['types']) ? $raw['types'] : array();
+    foreach ($base['types'] as $k => $def) {
+        $c = isset($inTypes[$k]) && is_array($inTypes[$k]) ? $inTypes[$k] : array();
+        $hour = isset($c['pushHour']) ? (string)$c['pushHour'] : '';
+        if ($hour !== '') {
+            $hour = (string)max(0, min(23, (int)$hour));
+        }
+        $out['types'][$k] = array(
+            'enabled' => !empty($c['enabled']),
+            'targetType' => (isset($c['targetType']) && $c['targetType'] === 'bitable') ? 'bitable' : 'group',
+            'webhookUrl' => isset($c['webhookUrl']) ? trim((string)$c['webhookUrl']) : '',
+            'pushHour' => $hour,
+            'windowStart' => feishu_push_time_or_empty(isset($c['windowStart']) ? $c['windowStart'] : ''),
+            'windowEnd' => feishu_push_time_or_empty(isset($c['windowEnd']) ? $c['windowEnd'] : ''),
+            'template' => isset($c['template']) ? (string)$c['template'] : ''
+        );
+    }
+    return $out;
+}
+
+function feishu_push_time_or_empty($value)
+{
+    $value = trim((string)$value);
+    return preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $value) ? $value : '';
+}
+
+function feishu_push_config()
+{
+    $s = settings_data();
+    return feishu_push_normalize(isset($s['feishuPush']) ? $s['feishuPush'] : array());
+}
+
+/* 未保存过新配置时，用旧版公共通道 / 运营通群提醒的值回填，保证升级后界面与行为一致 */
+function feishu_push_effective()
+{
+    $cfg = feishu_push_config();
+    $s = settings_data();
+    if (empty($cfg['configured'])) {
+        $wh = feishu_webhook_normalize(isset($s['feishuWebhook']) ? $s['feishuWebhook'] : array());
+        foreach ($cfg['types'] as $k => $def) {
+            if (isset($def['group']) && $def['group'] === 'ops') continue;
+            $cfg['types'][$k]['enabled'] = !empty($wh['events'][$k]) && (string)$wh['url'] !== '';
+            $cfg['types'][$k]['webhookUrl'] = (string)$wh['url'];
+            $cfg['types'][$k]['template'] = isset($wh['templates'][$k]) ? (string)$wh['templates'][$k] : '';
+        }
+    }
+    /* 升级前已存在的运营通飞书群提醒：自动映射到四条运营通类型，无需重填 */
+    if (empty($cfg['opsMerged']) && function_exists('ops_feishu_config')) {
+        $legacy = ops_feishu_config();
+        $opsDefaults = array(
+            'opsDue24h' => '24h',
+            'opsDue12h' => '12h',
+            'opsDue3h' => '3h',
+            'opsDue1h' => '1h',
+            'opsOverdue' => 'overdue'
+        );
+        foreach ($opsDefaults as $type => $node) {
+            if (!isset($cfg['types'][$type])) continue;
+            $cfg['types'][$type]['enabled'] = !empty($legacy['enabled']) && (string)$legacy['url'] !== '';
+            $cfg['types'][$type]['webhookUrl'] = (string)$legacy['url'];
+            $cfg['types'][$type]['windowStart'] = (string)$legacy['window_start'];
+            $cfg['types'][$type]['windowEnd'] = (string)$legacy['window_end'];
+        }
+    }
+    return $cfg;
+}
+
+function feishu_push_from_input($input, $current, &$warnings = null)
+{
+    if (!is_array($warnings)) $warnings = array();
+    $cfg = feishu_push_normalize($current);
+    $cfg['configured'] = true;
+    $inTypes = isset($input['types']) && is_array($input['types']) ? $input['types'] : array();
+    foreach (feishu_push_type_defs() as $k => $def) {
+        if (!isset($inTypes[$k]) || !is_array($inTypes[$k])) continue;
+        $c = $inTypes[$k];
+        if (array_key_exists('enabled', $c)) $cfg['types'][$k]['enabled'] = !empty($c['enabled']);
+        if (isset($c['targetType'])) $cfg['types'][$k]['targetType'] = $c['targetType'] === 'bitable' ? 'bitable' : 'group';
+        if (isset($c['webhookUrl'])) $cfg['types'][$k]['webhookUrl'] = trim(str_limit((string)$c['webhookUrl'], 500));
+        if (array_key_exists('pushHour', $c)) {
+            $h = (string)$c['pushHour'];
+            $cfg['types'][$k]['pushHour'] = $h === '' ? '' : (string)max(0, min(23, (int)$h));
+        }
+        if (array_key_exists('windowStart', $c)) {
+            $v = trim((string)$c['windowStart']);
+            if ($v !== '' && feishu_push_time_or_empty($v) === '') {
+                throw new ApiException('「' . $def['label'] . '」推送开始时间格式应为 HH:MM');
+            }
+            $cfg['types'][$k]['windowStart'] = $v;
+        }
+        if (array_key_exists('windowEnd', $c)) {
+            $v = trim((string)$c['windowEnd']);
+            if ($v !== '' && feishu_push_time_or_empty($v) === '') {
+                throw new ApiException('「' . $def['label'] . '」推送结束时间格式应为 HH:MM');
+            }
+            $cfg['types'][$k]['windowEnd'] = $v;
+        }
+        if (isset($c['template'])) {
+            $tpl = (string)$c['template'];
+            if (mb_strlen($tpl, 'UTF-8') > 2000) {
+                throw new ApiException('「' . $def['label'] . '」文案不能超过 2000 字');
+            }
+            $cfg['types'][$k]['template'] = $tpl;
+        }
+    }
+    if (isset($inTypes['opsDue24h']) || isset($inTypes['opsDue12h']) || isset($inTypes['opsDue3h']) || isset($inTypes['opsDue1h']) || isset($inTypes['opsOverdue'])) {
+        $cfg['opsMerged'] = true;
+    }
+    foreach (feishu_push_type_defs() as $k => $def) {
+        $c = $cfg['types'][$k];
+        if ($c['enabled'] && $c['webhookUrl'] === '') {
+            $cfg['types'][$k]['enabled'] = false;
+            $warnings[] = '「' . $def['label'] . '」未填写 Webhook，已自动停用；填写地址后可再次启用。';
+        } elseif ($c['webhookUrl'] !== '' && !feishu_url_allowed($c['webhookUrl'])) {
+            $warnings[] = '「' . $def['label'] . '」Webhook 地址不是可用的公网 http/https 地址，已保留但发送会失败。';
+        }
+    }
+    return $cfg;
+}
+
+/* 精确渲染：只替换占位符，其余字符（含空格与换行）原样保留 */
+function feishu_render_template_exact($template, $payload)
+{
+    $t = (string)$template;
+    if ($t === '') return '';
+    return preg_replace_callback('/\{([A-Za-z0-9_]+)\}/', function ($m) use ($payload) {
+        $k = $m[1];
+        if (!array_key_exists($k, $payload)) return $m[0];
+        $v = $payload[$k];
+        if (is_array($v)) return $m[0];
+        if (is_bool($v)) return $v ? '是' : '否';
+        if ($v === null) return '';
+        return (string)$v;
+    }, $t);
+}
+
+function feishu_push_event_of_type($type)
+{
+    $defs = feishu_push_type_defs();
+    return isset($defs[$type]) ? $defs[$type]['event'] : '';
+}
+
+function feishu_push_type_of_event($event)
+{
+    $event = (string)$event;
+    foreach (feishu_push_type_defs() as $k => $def) {
+        if ($def['event'] === $event) return $k;
+    }
+    return '';
+}
+
+/* 推送时间：不限时空字符串；设置整点后只在该小时放行定时类推送 */
+function feishu_push_hour_allows($type)
+{
+    $cfg = feishu_push_effective();
+    if (!isset($cfg['types'][$type])) return true;
+    $hour = (string)$cfg['types'][$type]['pushHour'];
+    if ($hour === '') return true;
+    return (int)date('G') === (int)$hour;
+}
+
+/* 运营通类型使用时间窗：开始等于结束或留空表示全天，支持跨夜 */
+function feishu_push_window_allows($type, $ts = null)
+{
+    $cfg = feishu_push_effective();
+    if (!isset($cfg['types'][$type])) return true;
+    $c = $cfg['types'][$type];
+    $start = (string)$c['windowStart'];
+    $end = (string)$c['windowEnd'];
+    if ($start === '' || $end === '') return true;
+    return ops_feishu_in_window(array('window_start' => $start, 'window_end' => $end), $ts);
+}
+
+/* 同一事件可能有多个运营通节点，用接收人字段里的节点/逾期标记精确识别类型 */
+function feishu_push_type_for_row($row)
+{
+    $event = isset($row['event']) ? (string)$row['event'] : '';
+    $recipient = isset($row['recipient_id']) ? (string)$row['recipient_id'] : '';
+    if ($event === 'ops.task.due') {
+        if ($recipient === '24h') return 'opsDue24h';
+        if ($recipient === '12h') return 'opsDue12h';
+        if ($recipient === '3h') return 'opsDue3h';
+        if ($recipient === '1h') return 'opsDue1h';
+        return 'opsDue24h';
+    }
+    if ($event === 'ops.task.overdue') return 'opsOverdue';
+    return feishu_push_type_of_event($event);
+}
+
+function feishu_push_url_for_row($row, $fallback)
+{
+    $type = feishu_push_type_for_row($row);
+    if ($type === '') return $fallback;
+    $cfg = feishu_push_effective();
+    $c = isset($cfg['types'][$type]) ? $cfg['types'][$type] : null;
+    if (!$c) return $fallback;
+    if (strpos($type, 'ops') === 0) {
+        if (empty($c['enabled']) || $c['webhookUrl'] === '') return '';
+        return $c['webhookUrl'];
+    }
+    if (empty($c['enabled']) || $c['webhookUrl'] === '') return $fallback;
+    return $c['webhookUrl'];
+}
+
+function feishu_push_url_for_event($event, $fallback)
+{
+    $type = feishu_push_type_of_event($event);
+    if ($type === '') return $fallback;
+    $cfg = feishu_push_effective();
+    if (empty($cfg['configured'])) return $fallback;
+    $c = isset($cfg['types'][$type]) ? $cfg['types'][$type] : null;
+    if (!$c || empty($c['enabled']) || $c['webhookUrl'] === '') return $fallback;
+    return $c['webhookUrl'];
 }
 
 /* 保存时校验：仅允许公网 http/https，避免被当作内网探测入口 */
@@ -400,6 +675,8 @@ function feishu_schedule_text($p)
 /* 日程提醒：访问时惰性扫描，创建者与全部关联人各推一次；按「日程 + 提醒档 + 接收人」去重 */
 function feishu_personal_schedule_tick()
 {
+    /* 计划任务刚跑过时跳过前端惰性扫描，避免重复入队 */
+    if (function_exists('cron_ran_within') && cron_ran_within(90)) return 0;
     $cfg = personal_webhook_config();
     if (!$cfg['enabled'] || empty($cfg['events']['schedule'])) return 0;
     if ($cfg['url'] === '' || !feishu_url_allowed($cfg['url'])) return 0;
@@ -515,6 +792,34 @@ function feishu_webhook_sample_payload($event)
     $feishuId = isset($staff['feishu_id']) ? (string)$staff['feishu_id'] : '';
     $feishuNo = isset($staff['feishu_emp_no']) ? (string)$staff['feishu_emp_no'] : '';
 
+    if (strpos($event, 'ops') === 0) {
+        $isOverdue = $event === 'opsOverdue';
+        $node = $isOverdue ? 'overdue' : substr($event, 6); /* opsDue24h -> 24h */
+        $nodeLabel = $isOverdue ? '已逾期' : ('截止前 ' . (int)$node . ' 小时');
+        $deadline = $today . ' 22:00';
+        $text = $isOverdue
+            ? "【运营通待办·已逾期】" . $info['shortName'] . "\n任务：晚班闭店检查\n任务类型：门店日常巡检 · 每月\n截止时间：" . $deadline . "\n逾期天数：1 天\n任务链接：https://example.com/ops-reminders?id=OR001\n（由门店人员管理系统推送）"
+            : "【运营通待办·即将到期】" . $info['shortName'] . "\n任务：晚班闭店检查\n任务类型：门店日常巡检 · 每月\n截止时间：" . $deadline . "\n剩余时间：" . ((int)$node) . " 小时\n提醒节点：" . $nodeLabel . "\n任务链接：https://example.com/ops-reminders?id=OR001\n（由门店人员管理系统推送）";
+        return array(
+            'event' => $isOverdue ? 'ops.task.overdue' : 'ops.task.due',
+            'eventLabel' => $isOverdue ? '运营通待办·已逾期' : '运营通待办·即将到期',
+            'title' => $isOverdue ? '运营通待办已逾期' : '运营通待办即将到期',
+            'taskTitle' => '晚班闭店检查',
+            'typeLabel' => '门店日常巡检',
+            'typeText' => '门店日常巡检 · 每月',
+            'deadlineAt' => $deadline . ':00',
+            'deadlineText' => $deadline,
+            'node' => $node,
+            'nodeLabel' => $nodeLabel,
+            'remainMinutes' => $isOverdue ? 0 : ((int)$node) * 60,
+            'remainText' => $isOverdue ? '已逾期' : ((int)$node) . ' 小时',
+            'overdueDays' => $isOverdue ? 1 : 0,
+            'jumpUrl' => 'https://example.com/ops-reminders?id=OR001',
+            'storeName' => $info['shortName'], 'storeCode' => $info['code'],
+            'page' => 'tasks', 'link' => 'tasks.html', 'sentAt' => $now,
+            'text' => $text
+        );
+    }
     if ($event === 'taskDueSoon') {
         return array(
             'event' => 'task.due_soon', 'eventLabel' => '任务即将到期',
@@ -656,6 +961,7 @@ function feishu_webhook_sample_payload($event)
 
 function feishu_webhook_event_default_text($event, $payload)
 {
+    if (strpos($event, 'ops') === 0) return isset($payload['text']) ? (string)$payload['text'] : '';
     if ($event === 'taskDueSoon') return feishu_webhook_text($payload);
     if ($event === 'reminderOverdue') return feishu_reminder_text($payload);
     if ($event === 'noticePublished') return feishu_notice_text($payload);
@@ -709,7 +1015,7 @@ function feishu_webhook_insert($event, $dedupeKey, $payload, $refType, $refId, $
         $st = db()->prepare('INSERT IGNORE INTO webhook_push_logs (event, channel, recipient_id, dedupe_key, ref_type, ref_id, status, attempts, max_attempts, payload_json, next_retry_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
         $st->execute(array(
             $event,
-            $channel === 'personal' ? 'personal' : 'public',
+            in_array($channel, array('personal', 'ops'), true) ? $channel : 'public',
             str_limit((string)$recipientId, 40),
             str_limit($dedupeKey, 120),
             $refType,
@@ -829,9 +1135,8 @@ function feishu_webhook_http_post($url, $body, $connectTimeout = 2, $totalTimeou
     );
 }
 
-function feishu_webhook_deliver($row, $url, $connectTimeout = 2, $totalTimeout = 4)
+function feishu_webhook_encode_payload($payload)
 {
-    $payload = json_field($row['payload_json'], array());
     /* 标准 application/json：无 BOM、无外层包裹；非法 UTF-8 用替代字符，避免整包编码失败 */
     $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR;
     if (defined('JSON_INVALID_UTF8_SUBSTITUTE')) $flags |= JSON_INVALID_UTF8_SUBSTITUTE;
@@ -840,8 +1145,33 @@ function feishu_webhook_deliver($row, $url, $connectTimeout = 2, $totalTimeout =
         $body = '{"event":"' . (isset($payload['event']) ? preg_replace('/[^A-Za-z0-9_.\-]/', '', (string)$payload['event']) : 'unknown')
             . '","title":"推送内容编码失败","text":"推送内容编码失败：请检查消息是否包含非法 UTF-8 字符"}';
     }
-    $res = feishu_webhook_http_post($url, $body, $connectTimeout, $totalTimeout);
+    return $body;
+}
 
+function feishu_webhook_post_payload($payload, $url, $connectTimeout = 2, $totalTimeout = 4)
+{
+    $res = feishu_webhook_http_post($url, feishu_webhook_encode_payload($payload), $connectTimeout, $totalTimeout);
+    /* 飞书群机器人有时 HTTP 200 但 body 返回业务错误码，需要按失败处理并触发重试 */
+    if (!empty($res['ok']) && !empty($res['response'])) {
+        $json = json_decode($res['response'], true);
+        if (is_array($json)) {
+            $code = null;
+            if (array_key_exists('code', $json)) $code = (int)$json['code'];
+            elseif (array_key_exists('StatusCode', $json)) $code = (int)$json['StatusCode'];
+            if ($code !== null && $code !== 0) {
+                $msg = isset($json['msg']) ? $json['msg'] : (isset($json['StatusMessage']) ? $json['StatusMessage'] : '未知错误');
+                $res['ok'] = false;
+                $res['error'] = str_limit('飞书返回错误码 ' . $code . '：' . $msg, 200);
+                $res['errorType'] = 'feishu';
+            }
+        }
+    }
+    return $res;
+}
+
+/* 把一次发送结果写回单条推送记录（含失败重试退避） */
+function feishu_webhook_apply_result($row, $res)
+{
     $attempts = (int)$row['attempts'] + 1;
     $maxAttempts = max(1, (int)$row['max_attempts']);
     $now = now_dt();
@@ -869,13 +1199,20 @@ function feishu_webhook_deliver($row, $url, $connectTimeout = 2, $totalTimeout =
     return $res;
 }
 
+function feishu_webhook_deliver($row, $url, $connectTimeout = 2, $totalTimeout = 4)
+{
+    $payload = json_field($row['payload_json'], array());
+    $res = feishu_webhook_post_payload($payload, $url, $connectTimeout, $totalTimeout);
+    return feishu_webhook_apply_result($row, $res);
+}
+
 /* 任务完成 / 审核通过后，撤销尚未发送的逾期或到期提醒，避免“已完成仍推送” */
 function feishu_cancel_task_pending($instanceId)
 {
     $instanceId = (string)$instanceId;
     if ($instanceId === '') return;
     try {
-        $st = db()->prepare("DELETE FROM webhook_push_logs WHERE status = 'pending' AND ref_type = 'task_instance' AND ref_id = ? AND event IN ('task.due_soon','reminder.overdue')");
+        $st = db()->prepare("DELETE FROM webhook_push_logs WHERE status = 'pending' AND ref_type = 'task_instance' AND ref_id = ? AND event IN ('task.due_soon','reminder.overdue','personal.task')");
         $st->execute(array($instanceId));
     } catch (Exception $e) { /* 忽略 */ }
 }
@@ -884,17 +1221,38 @@ function feishu_cancel_task_pending($instanceId)
 function feishu_webhook_target_valid($row)
 {
     $event = (string)$row['event'];
-    if (!in_array($event, array('task.due_soon', 'reminder.overdue'), true)) return true;
+    if (!in_array($event, array('task.due_soon', 'reminder.overdue', 'personal.task', 'ops.task.due', 'ops.task.overdue'), true)) return true;
     $refType = isset($row['ref_type']) ? (string)$row['ref_type'] : '';
     $ref = isset($row['ref_id']) ? (string)$row['ref_id'] : '';
     if ($ref === '') return true;
+    if (strpos($event, 'ops.task.') === 0) {
+        try {
+            $st = db()->prepare('SELECT is_active, status, deadline_at FROM ops_reminders WHERE id = ?');
+            $st->execute(array($ref));
+            $task = $st->fetch();
+            if (!$task || (int)$task['is_active'] !== 1) return false;
+            if (in_array(strtoupper((string)$task['status']), array('COMPLETED', 'SUBMITTED', 'CANCELED', 'FINISHED', 'RESOLVED'), true)) return false;
+            $deadlineTs = strtotime((string)$task['deadline_at']);
+            if (!$deadlineTs) return false;
+            $now = time();
+            $recipient = isset($row['recipient_id']) ? (string)$row['recipient_id'] : '';
+            if ($event === 'ops.task.overdue') {
+                return $deadlineTs <= $now && $recipient === 'overdue:' . date('Ymd', $now);
+            }
+            if ($deadlineTs <= $now || !function_exists('ops_feishu_due_node')) return false;
+            $node = ops_feishu_due_node($deadlineTs - $now);
+            return $node !== '' && $recipient === $node;
+        } catch (Throwable $e) {
+            return true;
+        }
+    }
     try {
         if ($refType === 'task_instance') {
             $st = db()->prepare('SELECT status FROM task_instances WHERE id = ?');
             $st->execute(array($ref));
             $status = $st->fetchColumn();
             if ($status === false || $status === null) return false;
-            if ($event === 'reminder.overdue') return $status === 'overdue';
+            if ($event === 'reminder.overdue' || $event === 'personal.task') return $status === 'overdue';
             return in_array($status, array('pending', 'rejected'), true);
         }
         if ($event === 'task.due_soon' && $refType === 'task_group') {
@@ -905,17 +1263,127 @@ function feishu_webhook_target_valid($row)
             $st->execute(array($ref, $period));
             return (int)$st->fetchColumn() > 0;
         }
+        if ($event === 'personal.task' && $refType === 'task_group') {
+            $p = json_decode(isset($row['payload_json']) ? (string)$row['payload_json'] : '', true);
+            $period = is_array($p) && isset($p['periodDate']) ? (string)$p['periodDate'] : '';
+            $recipient = isset($row['recipient_id']) ? (string)$row['recipient_id'] : '';
+            if ($period === '' || $recipient === '') return true;
+            $st = db()->prepare("SELECT COUNT(*) FROM task_instances i INNER JOIN task_templates t ON t.id = i.template_id WHERE t.parent_id = ? AND i.period_date = ? AND i.assignee_id = ? AND i.completion_scope <> 'all' AND i.status = 'overdue'");
+            $st->execute(array($ref, $period, $recipient));
+            return (int)$st->fetchColumn() > 0;
+        }
     } catch (Exception $e) {
         return true;
     }
     return true;
 }
 
-function feishu_webhook_flush($cfg, $limit = 2, $channel = 'public')
+/**
+ * 把同一批「任务即将到期」记录合并成一张卡片载荷。
+ * 仅在一个批次超过 1 条任务时调用；单条任务仍使用原有单卡载荷。
+ */
+function feishu_webhook_due_batch_payload($rows)
 {
-    if ($cfg['url'] === '' || !feishu_url_allowed($cfg['url'])) return 0;
-    $limit = max(1, min(10, (int)$limit));
-    $channel = $channel === 'personal' ? 'personal' : 'public';
+    $tasks = array();
+    $base = array();
+    foreach ($rows as $row) {
+        $p = json_field($row['payload_json'], array());
+        if (!$base) $base = $p;
+        $tasks[] = array(
+            'taskId' => isset($p['taskId']) ? (int)$p['taskId'] : 0,
+            'taskTitle' => isset($p['taskTitle']) ? (string)$p['taskTitle'] : '',
+            'groupTitle' => isset($p['groupTitle']) ? (string)$p['groupTitle'] : '',
+            'periodDate' => isset($p['periodDate']) ? (string)$p['periodDate'] : '',
+            'deadlineAt' => isset($p['deadlineAt']) ? (string)$p['deadlineAt'] : '',
+            'deadlineText' => isset($p['deadlineText']) ? (string)$p['deadlineText'] : '',
+            'remainMinutes' => isset($p['remainMinutes']) ? (int)$p['remainMinutes'] : 0,
+            'assignee' => isset($p['assignee']) ? (string)$p['assignee'] : '',
+            'pendingCount' => isset($p['pendingCount']) ? (int)$p['pendingCount'] : 1,
+            'approvedCount' => isset($p['approvedCount']) ? (int)$p['approvedCount'] : 0,
+            'totalCount' => isset($p['totalCount']) ? (int)$p['totalCount'] : 1,
+            'progressText' => isset($p['progressText']) ? (string)$p['progressText'] : ''
+        );
+    }
+    usort($tasks, function ($a, $b) {
+        $da = isset($a['deadlineAt']) ? (string)$a['deadlineAt'] : '';
+        $db = isset($b['deadlineAt']) ? (string)$b['deadlineAt'] : '';
+        if ($da === $db) return 0;
+        return $da < $db ? -1 : 1;
+    });
+
+    $info = store_info();
+    $storeName = !empty($base['storeName']) ? (string)$base['storeName'] : $info['shortName'];
+    $storeCode = !empty($base['storeCode']) ? (string)$base['storeCode'] : $info['code'];
+    $count = count($tasks);
+    $url = app_public_url('tasks.html');
+    $buttonText = ($storeCode !== '' ? $storeCode . ' ' : '') . '门店综合管理系统';
+
+    $lines = array();
+    $lines[] = '【任务即将到期】' . $storeName;
+    $lines[] = '共 ' . $count . ' 项任务即将到期：';
+    $listLines = array();
+    $i = 0;
+    foreach ($tasks as $t) {
+        $i++;
+        $rowLine = $i . '. ' . $t['taskTitle'] . ' · 剩余 ' . $t['remainMinutes'] . ' 分钟';
+        $listLines[] = $rowLine;
+        $lines[] = $rowLine;
+    }
+    $lines[] = '[' . $buttonText . '](' . $url . ')';
+    $lines[] = '（由门店人员管理系统推送）';
+
+    return array(
+        'event' => 'task.due_soon',
+        'eventLabel' => '任务即将到期',
+        'title' => '门店任务即将到期（共 ' . $count . ' 项）',
+        'taskTitle' => '共 ' . $count . ' 项任务即将到期',
+        'taskCount' => $count,
+        'tasks' => $tasks,
+        'taskListText' => implode("\n", $listLines),
+        'groupTitle' => '',
+        'assignee' => '',
+        'deadlineAt' => isset($tasks[0]['deadlineAt']) ? $tasks[0]['deadlineAt'] : '',
+        'deadlineText' => isset($tasks[0]['deadlineText']) ? $tasks[0]['deadlineText'] : '',
+        'remainMinutes' => isset($tasks[0]['remainMinutes']) ? $tasks[0]['remainMinutes'] : 0,
+        'advanceMinutes' => isset($base['advanceMinutes']) ? (int)$base['advanceMinutes'] : 0,
+        'storeName' => $storeName,
+        'storeCode' => $storeCode,
+        'page' => 'tasks',
+        'link' => 'tasks.html',
+        'buttonText' => $buttonText,
+        'buttonUrl' => $url,
+        'button' => array('text' => $buttonText, 'url' => $url),
+        'text' => implode("\n", $lines),
+        'sentAt' => now_dt()
+    );
+}
+
+/* 推送类型被停用后，未发送记录标记失败，避免继续占用重试队列 */
+function feishu_webhook_mark_disabled($row)
+{
+    try {
+        $st = db()->prepare("UPDATE webhook_push_logs SET status = 'failed', error = '该推送类型已停用', updated_at = ? WHERE id = ?");
+        $st->execute(array(now_dt(), $row['id']));
+    } catch (Exception $e) {
+        /* 忽略 */
+    }
+}
+
+function feishu_webhook_flush($cfg, $limit = 20, $channel = 'public')
+{
+    $hasUrl = ($cfg['url'] !== '' && feishu_url_allowed($cfg['url']));
+    if (!$hasUrl) {
+        $push = feishu_push_effective();
+        foreach ($push['types'] as $c) {
+            if (!empty($c['enabled']) && $c['webhookUrl'] !== '' && feishu_url_allowed($c['webhookUrl'])) {
+                $hasUrl = true;
+                break;
+            }
+        }
+    }
+    if (!$hasUrl) return 0;
+    $limit = max(1, min(50, (int)$limit));
+    $channel = in_array($channel, array('personal', 'ops'), true) ? $channel : 'public';
     $now = now_dt();
     try {
         $st = db()->prepare("SELECT * FROM webhook_push_logs WHERE status = 'pending' AND channel = ? AND attempts < max_attempts AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY id ASC LIMIT " . $limit);
@@ -924,6 +1392,8 @@ function feishu_webhook_flush($cfg, $limit = 2, $channel = 'public')
     } catch (Exception $e) {
         return 0;
     }
+    if (!$rows) return 0;
+
     $sent = 0;
     $budget = isset($GLOBALS['feishu_webhook_budget_until']) ? (float)$GLOBALS['feishu_webhook_budget_until'] : 0;
     if ($budget <= 0) {
@@ -936,24 +1406,76 @@ function feishu_webhook_flush($cfg, $limit = 2, $channel = 'public')
     } catch (Exception $e) {
         return 0;
     }
-    foreach ($rows as $row) {
-        if (microtime(true) >= $budget) break;
-        /* 先占位再发送：并发访问时只有一个请求能拿到这条记录，避免重复推送 */
+    /* 先占位再发送：并发访问时只有一个请求能拿到这条记录，避免重复推送 */
+    $claimRow = function ($row) use ($claim, $now, $channel) {
         try {
             $claim->execute(array(date('Y-m-d H:i:s', time() + 120), $now, $row['id'], $channel, $now));
-            if ($claim->rowCount() === 0) continue;
+            return $claim->rowCount() > 0;
         } catch (Exception $e) {
-            continue;
+            return false;
         }
-        /* 发送前复核：任务已完成 / 已提交时撤销该条推送 */
+    };
+    $cancelRow = function ($row) {
+        try {
+            $cancel = db()->prepare("UPDATE webhook_push_logs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?");
+            $cancel->execute(array('目标已完成，取消推送', now_dt(), $row['id']));
+        } catch (Exception $e) { /* 忽略 */ }
+    };
+
+    $dueRows = array();
+    $otherRows = array();
+    foreach ($rows as $row) {
+        if ($channel === 'public' && (string)$row['event'] === 'task.due_soon') $dueRows[] = $row;
+        else $otherRows[] = $row;
+    }
+
+    /* 任务即将到期：同一批合并为一张卡片；只有单条任务时保持原单卡样式 */
+    if ($dueRows) {
+        $claimedDue = array();
+        foreach ($dueRows as $row) {
+            if (microtime(true) >= $budget) break;
+            if (!$claimRow($row)) continue;
+            /* 发送前复核：任务已完成 / 已提交时撤销该条推送 */
+            if (!feishu_webhook_target_valid($row)) {
+                $cancelRow($row);
+                continue;
+            }
+            $claimedDue[] = $row;
+            if (count($claimedDue) >= 20) break;   /* 单卡最多 20 条，其余下一轮再发 */
+        }
+        if (count($claimedDue) === 1) {
+            $url = feishu_push_url_for_row($claimedDue[0], $cfg['url']);
+            if ($url === '') {
+                feishu_webhook_mark_disabled($claimedDue[0]);
+            } else {
+                feishu_webhook_deliver($claimedDue[0], $url);
+                $sent++;
+            }
+        } elseif (count($claimedDue) > 1) {
+            $url = feishu_push_url_for_row($claimedDue[0], $cfg['url']);
+            if ($url === '') {
+                foreach ($claimedDue as $row) feishu_webhook_mark_disabled($row);
+            } else {
+                $res = feishu_webhook_post_payload(feishu_webhook_due_batch_payload($claimedDue), $url);
+                foreach ($claimedDue as $row) feishu_webhook_apply_result($row, $res);
+                if (!empty($res['ok'])) $sent += count($claimedDue);
+            }
+        }
+    }
+
+    foreach ($otherRows as $row) {
+        if (microtime(true) >= $budget) break;
+        if (!$claimRow($row)) continue;
         if (!feishu_webhook_target_valid($row)) {
-            try {
-                $cancel = db()->prepare("UPDATE webhook_push_logs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?");
-                $cancel->execute(array('目标已完成，取消推送', now_dt(), $row['id']));
-            } catch (Exception $e) { /* 忽略 */ }
+            $cancelRow($row);
             continue;
         }
-        feishu_webhook_deliver($row, $cfg['url']);
+        $url = feishu_push_url_for_row($row, $cfg['url']);
+        if ($url === '') {
+            feishu_webhook_mark_disabled($row);
+            continue;
+        }
+        feishu_webhook_deliver($row, $url);
         $sent++;
     }
     return $sent;
@@ -962,6 +1484,7 @@ function feishu_webhook_flush($cfg, $limit = 2, $channel = 'public')
 /* 扫描进入「截止前 N 分钟」窗口且仍未提交的实例，生成去重后的待发送记录 */
 function feishu_webhook_scan_due($cfg, $from = null, $to = null)
 {
+    if (!feishu_push_hour_allows('taskDueSoon')) return 0;
     $minutes = feishu_webhook_advance_minutes($cfg);
     $now = now_dt();
     $until = date('Y-m-d H:i:s', strtotime($now) + $minutes * 60);
@@ -1119,12 +1642,13 @@ function feishu_webhook_scan_due($cfg, $from = null, $to = null)
     return $inserted;
 }
 
-/* 扫描已逾期的「任务提醒」实例，按「提醒模板 + 执行日期 + 公共通道」去重后入队 */
+/* 扫描已逾期的「任务提醒」实例：仅处理全员/公共任务，走群通道；个人任务交给个人通道 */
 function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
 {
+    if (!feishu_push_hour_allows('reminderOverdue')) return 0;
     $now = now_dt();
     $since = date('Y-m-d H:i:s', strtotime($now) - 30 * 86400);
-    $sql = "SELECT i.id, i.template_id, i.period_date, i.deadline_at, i.assignee_id,
+    $sql = "SELECT i.id, i.template_id, i.period_date, i.deadline_at, i.assignee_id, i.completion_scope,
                    t.title, t.content, t.parent_id, pt.title AS group_title,
                    sa.name AS assignee_name, sa.nickname AS assignee_nickname
             FROM task_instances i
@@ -1138,6 +1662,7 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
               AND i.deadline_at >= ?
               AND t.kind = 'reminder'
               AND t.status = 'enabled'
+              AND (i.assignee_id = '' OR i.completion_scope = 'all')
               AND (t.parent_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_templates c WHERE c.parent_id = t.id))";
     $args = array($now, $since);
     if ($from !== null && $to !== null) {
@@ -1206,7 +1731,7 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
     /* 分组提醒逾期：整组只推一条，任务名称取母提醒标题，避免逐个子提醒推送时看不到母任务名称 */
     foreach ($groups as $g) {
         try {
-            $gs = db()->prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN i2.status = 'approved' THEN 1 ELSE 0 END) AS approved FROM task_instances i2 INNER JOIN task_templates t2 ON t2.id = i2.template_id WHERE t2.parent_id = ? AND i2.period_date = ?");
+            $gs = db()->prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN i2.status = 'approved' THEN 1 ELSE 0 END) AS approved FROM task_instances i2 INNER JOIN task_templates t2 ON t2.id = i2.template_id WHERE t2.parent_id = ? AND i2.period_date = ? AND (i2.assignee_id = '' OR i2.completion_scope = 'all')");
             $gs->execute(array($g['parentId'], $g['periodDate']));
             $sum = $gs->fetch();
         } catch (Exception $e) {
@@ -1248,6 +1773,170 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
     return $inserted;
 }
 
+/* 个人逾期提醒载荷：只包含被分派员工本人，走 personal 通道 */
+function feishu_personal_overdue_payload($pcfg, $r, $tasks, $now, $groupTitle = '', $deadlineAt = '')
+{
+    $info = store_info();
+    $assigneeId = (string)$r['assignee_id'];
+    $name = isset($r['assignee_name']) ? (string)$r['assignee_name'] : '';
+    $nickname = isset($r['assignee_nickname']) ? (string)$r['assignee_nickname'] : '';
+    $display = display_name($name, $nickname);
+
+    $title = !empty($tasks) && $groupTitle !== '' ? $groupTitle : (string)$r['title'];
+    $deadline = $deadlineAt !== '' ? $deadlineAt : (string)$r['deadline_at'];
+    $deadlineText = substr($deadline, 5, 11);
+
+    if (!empty($tasks)) {
+        $lines = array();
+        $i = 0;
+        foreach ($tasks as $t) {
+            $i++;
+            $lines[] = $i . '. ' . $t['taskTitle'] . '（截止 ' . $t['deadlineText'] . '）';
+        }
+        $head = $groupTitle !== '' ? '「' . $groupTitle . '」' : '';
+        $summary = $head . '以下 ' . count($tasks) . " 项任务已逾期，请尽快处理：\n" . implode("\n", $lines);
+    } else {
+        $summary = '任务「' . (string)$r['title'] . '」已于 ' . $deadlineText . ' 逾期，请尽快处理。';
+    }
+
+    $payload = array(
+        'event' => 'personal.task',
+        'eventLabel' => '个人提醒 · 任务',
+        'channel' => 'personal',
+        'title' => '任务已逾期',
+        'messageType' => 'task',
+        'messageTypeLabel' => '任务提醒',
+        'summary' => $summary,
+        'sender' => '门店管理组',
+        'sentAt' => $now,
+        'storeName' => $info['shortName'],
+        'storeCode' => $info['code'],
+        'link' => 'tasks.html?tab=reminder',
+        'page' => 'tasks',
+        'taskTitle' => $title,
+        'groupTitle' => $groupTitle,
+        'reminderId' => (string)$r['template_id'],
+        'taskId' => (int)$r['id'],
+        'periodDate' => (string)$r['period_date'],
+        'refId' => (string)$r['id'],
+        'messageId' => '',
+        'deadlineAt' => $deadline,
+        'deadlineText' => $deadlineText,
+        'assignee' => $display,
+        'taskCount' => !empty($tasks) ? count($tasks) : 1,
+        'tasks' => $tasks,
+        'recipientId' => $assigneeId,
+        'recipientName' => $display,
+        'recipientRealName' => $name,
+        'recipientNickname' => $nickname,
+        'recipientPhone' => isset($r['assignee_phone']) ? (string)$r['assignee_phone'] : '',
+        'recipientFeishuId' => isset($r['assignee_feishu_id']) ? (string)$r['assignee_feishu_id'] : '',
+        'recipientFeishuStaffNo' => isset($r['assignee_feishu_no']) ? (string)$r['assignee_feishu_no'] : ''
+    );
+    $payload['text'] = feishu_apply_template(
+        isset($pcfg['templates']['task']) ? $pcfg['templates']['task'] : '',
+        $payload,
+        feishu_personal_text($payload)
+    );
+    return $payload;
+}
+
+/**
+ * 扫描已逾期且已分派到个人的「任务提醒」，只推送给对应员工的个人通道。
+ * 与公共通道互斥：assignee_id 非空且 completion_scope <> 'all' 才进入本函数。
+ */
+function feishu_webhook_scan_reminder_overdue_personal($pcfg, $from = null, $to = null)
+{
+    if (empty($pcfg['enabled']) || $pcfg['url'] === '' || !feishu_url_allowed($pcfg['url'])) return 0;
+    if (empty($pcfg['events']['task'])) return 0;
+
+    $now = now_dt();
+    $since = date('Y-m-d H:i:s', strtotime($now) - 30 * 86400);
+    $sql = "SELECT i.id, i.template_id, i.period_date, i.deadline_at, i.assignee_id, i.completion_scope,
+                   t.title, t.content, t.parent_id, pt.title AS group_title,
+                   sa.name AS assignee_name, sa.nickname AS assignee_nickname,
+                   sa.phone AS assignee_phone, sa.feishu_id AS assignee_feishu_id,
+                   sa.feishu_emp_no AS assignee_feishu_no
+            FROM task_instances i
+            INNER JOIN task_templates t ON t.id = i.template_id
+            LEFT JOIN task_templates pt ON pt.id = t.parent_id
+            INNER JOIN staff sa ON sa.id = i.assignee_id
+            WHERE i.status = 'overdue'
+              AND i.published_at IS NOT NULL
+              AND i.deadline_at IS NOT NULL
+              AND i.deadline_at <= ?
+              AND i.deadline_at >= ?
+              AND i.assignee_id <> ''
+              AND i.completion_scope <> 'all'
+              AND t.kind = 'reminder'
+              AND t.status = 'enabled'
+              AND (t.parent_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_templates c WHERE c.parent_id = t.id))
+              AND sa.status = 'active'";
+    $args = array($now, $since);
+    if ($from !== null && $to !== null) {
+        $sql .= ' AND i.period_date >= ? AND i.period_date <= ?';
+        $args[] = $from;
+        $args[] = $to;
+    }
+    $sql .= ' ORDER BY i.deadline_at ASC LIMIT 80';
+
+    try {
+        $st = db()->prepare($sql);
+        $st->execute($args);
+        $rows = $st->fetchAll();
+    } catch (Exception $e) {
+        return 0;
+    }
+
+    $inserted = 0;
+    $groups = array();
+    foreach ($rows as $r) {
+        $assigneeId = (string)$r['assignee_id'];
+        if ($assigneeId === '') continue;
+
+        /* 分组提醒：同一员工 + 同一母提醒 + 同一执行日期合并为一条个人提醒 */
+        if (!empty($r['parent_id'])) {
+            $gkey = $assigneeId . '|' . (string)$r['parent_id'] . '|' . (string)$r['period_date'];
+            if (!isset($groups[$gkey])) {
+                $groups[$gkey] = array(
+                    'assigneeId' => $assigneeId,
+                    'parentId' => (string)$r['parent_id'],
+                    'periodDate' => (string)$r['period_date'],
+                    'groupTitle' => isset($r['group_title']) && $r['group_title'] !== '' ? (string)$r['group_title'] : (string)$r['title'],
+                    'deadlineAt' => (string)$r['deadline_at'],
+                    'row' => $r,
+                    'tasks' => array()
+                );
+            }
+            if (strtotime((string)$r['deadline_at']) > strtotime((string)$groups[$gkey]['deadlineAt'])) {
+                $groups[$gkey]['deadlineAt'] = (string)$r['deadline_at'];
+            }
+            $groups[$gkey]['tasks'][] = array(
+                'taskId' => (int)$r['id'],
+                'taskTitle' => (string)$r['title'],
+                'deadlineAt' => (string)$r['deadline_at'],
+                'deadlineText' => substr((string)$r['deadline_at'], 5, 11)
+            );
+            continue;
+        }
+
+        $payload = feishu_personal_overdue_payload($pcfg, $r, array(), $now);
+        $key = 'reminder.overdue.personal.instance|' . $r['id'];
+        if (feishu_webhook_insert('personal.task', $key, $payload, 'task_instance', (string)$r['id'], $pcfg['maxRetries'], $now, 'personal', $assigneeId)) {
+            $inserted++;
+        }
+    }
+
+    foreach ($groups as $g) {
+        $payload = feishu_personal_overdue_payload($pcfg, $g['row'], $g['tasks'], $now, $g['groupTitle'], $g['deadlineAt']);
+        $key = 'reminder.overdue.personal.group|' . $g['parentId'] . '|' . $g['periodDate'] . '|' . $g['assigneeId'];
+        if (feishu_webhook_insert('personal.task', $key, $payload, 'task_group', $g['parentId'], $pcfg['maxRetries'], $now, 'personal', $g['assigneeId'])) {
+            $inserted++;
+        }
+    }
+    return $inserted;
+}
+
 /**
  * 效期临期：登记的原物料到期前 30 分钟推送一次。
  * 去重键 = 记录ID + 到期时间（同日重填改了到期时间可再推一次）；已处理/已报废的不推。
@@ -1255,6 +1944,7 @@ function feishu_webhook_scan_reminder_overdue($cfg, $from = null, $to = null)
  */
 function feishu_webhook_scan_expiry($cfg)
 {
+    if (!feishu_push_hour_allows('expiryDue')) return 0;
     $now = now_dt();
     $nowTs = strtotime($now);
     if (!$nowTs) return 0;
@@ -1293,6 +1983,7 @@ function feishu_webhook_scan_expiry($cfg)
  */
 function feishu_webhook_scan_expiry_daily($cfg)
 {
+    if (!feishu_push_hour_allows('expiryDaily')) return 0;
     $today = date('Y-m-d');
     $nowTs = time();
     $slots = array(
@@ -1346,19 +2037,26 @@ function feishu_webhook_tick($from = null, $to = null)
     static $done = false;
     if ($done) return 0;
     $done = true;
+    /* 计划任务刚跑过时跳过前端惰性扫描，避免重复入队 */
+    if (function_exists('cron_ran_within') && cron_ran_within(90)) return 0;
     try {
-        /* 个人提醒通道：顺带补发失败/待重试队列（与公共通道互不影响） */
+        $created = 0;
+        /* 个人提醒通道：补发失败/待重试队列，并推进“已分派个人任务”的逾期提醒。
+         * 个人逾期只走个人通道，不进入下面的群通道扫描。 */
         try {
             $pcfg = personal_webhook_config();
             if ($pcfg['enabled'] && $pcfg['url'] !== '' && feishu_url_allowed($pcfg['url'])) {
                 feishu_webhook_flush($pcfg, 1, 'personal');
+                if (!empty($pcfg['events']['task'])) {
+                    $created += feishu_webhook_scan_reminder_overdue_personal($pcfg, $from, $to);
+                    if ($created > 0) feishu_webhook_flush($pcfg, 20, 'personal');
+                }
             }
         } catch (Exception $e) {
             error_log('personal webhook retry failed: ' . $e->getMessage());
         }
         $cfg = feishu_webhook_config();
-        if (!$cfg['enabled']) return 0;
-        $created = 0;
+        if (!$cfg['enabled']) return $created;
         if ($cfg['url'] !== '' && feishu_url_allowed($cfg['url'])) {
             if (!empty($cfg['events']['taskDueSoon'])) {
                 $created += feishu_webhook_scan_due($cfg, $from, $to);
@@ -1770,3 +2468,143 @@ function api_webhook_logs($in)
         'simulated' => false
     );
 }
+
+/* ---------------- 飞书推送：按类型预览 / 测试 ---------------- */
+
+function feishu_push_assert_type($type)
+{
+    $defs = feishu_push_type_defs();
+    if (!isset($defs[$type])) {
+        throw new ApiException('未知的推送类型：' . ($type === '' ? '(空)' : $type));
+    }
+    return $defs[$type];
+}
+
+function feishu_push_render_for_type($type, $template)
+{
+    $payload = feishu_webhook_sample_payload($type);
+    $default = feishu_webhook_event_default_text($type, $payload);
+    $tpl = (string)$template;
+    if (mb_strlen($tpl, 'UTF-8') > 2000) throw new ApiException('推送文案不能超过 2000 字');
+    return array(
+        'payload' => $payload,
+        'defaultText' => $default,
+        'text' => $tpl === '' ? $default : feishu_render_template_exact($tpl, $payload)
+    );
+}
+
+function api_feishu_push_logs($in)
+{
+    require_super();
+    $page = in_int($in, 'page', 1);
+    if ($page < 1) $page = 1;
+    $pageSize = in_int($in, 'pageSize', 20);
+    if ($pageSize < 1 || $pageSize > 100) $pageSize = 20;
+    $offset = ($page - 1) * $pageSize;
+    $defs = feishu_push_type_defs();
+    $list = array();
+    $total = 0;
+    try {
+        $total = (int)db()->query("SELECT COUNT(*) FROM webhook_push_logs WHERE channel IN ('public','ops','personal')")->fetchColumn();
+        $rows = db()->query("SELECT id, event, status, attempts, max_attempts, http_status, error, sent_at, created_at, recipient_id FROM webhook_push_logs WHERE channel IN ('public','ops','personal') ORDER BY id DESC LIMIT " . $pageSize . " OFFSET " . $offset)->fetchAll();
+    } catch (Throwable $e) {
+        return array('list' => array(), 'total' => 0, 'page' => 1, 'pageSize' => $pageSize, 'totalPages' => 1, 'migrationRequired' => true);
+    }
+    foreach ($rows as $r) {
+        $type = feishu_push_type_for_row($r);
+        $label = isset($defs[$type]) ? $defs[$type]['label'] : (string)$r['event'];
+        if ($type === '' && (string)$r['event'] === 'ops.test') $label = '运营通·测试消息';
+        if ($type === '') {
+            $pmap = array(
+                'personal.system' => '个人提醒·系统通知/审批结果',
+                'personal.task' => '个人提醒·任务指派/审核',
+                'personal.private' => '个人提醒·私信',
+                'personal.schedule' => '个人提醒·日程',
+                'personal.birthday' => '个人提醒·生日关怀',
+                'personal.shift' => '个人提醒·今日排班',
+                'personal.test' => '个人提醒·测试'
+            );
+            if (isset($pmap[(string)$r['event']])) $label = $pmap[(string)$r['event']];
+        }
+        $list[] = array(
+            'id' => (int)$r['id'],
+            'type' => $type,
+            'typeLabel' => $label,
+            'event' => (string)$r['event'],
+            'node' => (string)$r['recipient_id'],
+            'status' => (string)$r['status'],
+            'attempts' => (int)$r['attempts'],
+            'maxAttempts' => (int)$r['max_attempts'],
+            'httpStatus' => (int)$r['http_status'],
+            'error' => (string)$r['error'],
+            'sentAt' => !empty($r['sent_at']) ? iso($r['sent_at']) : '',
+            'createdAt' => !empty($r['created_at']) ? iso($r['created_at']) : ''
+        );
+    }
+    return array(
+        'list' => $list,
+        'total' => $total,
+        'page' => $page,
+        'pageSize' => $pageSize,
+        'totalPages' => $total > 0 ? (int)ceil($total / $pageSize) : 1
+    );
+}
+
+function api_feishu_push_preview($in)
+{
+    require_super();
+    $type = in_str($in, 'type', 40, 'taskDueSoon');
+    feishu_push_assert_type($type);
+    $rendered = feishu_push_render_for_type($type, isset($in['template']) ? (string)$in['template'] : '');
+    $placeholders = array();
+    foreach ($rendered['payload'] as $k => $v) {
+        if (is_scalar($v) && $k !== 'text') $placeholders[] = $k;
+    }
+    sort($placeholders);
+    return array(
+        'ok' => true,
+        'text' => $rendered['text'],
+        'defaultText' => $rendered['defaultText'],
+        'placeholders' => $placeholders
+    );
+}
+
+function api_feishu_push_test($in)
+{
+    @set_time_limit(20);
+    @ini_set('max_execution_time', '20');
+    require_super();
+    $type = in_str($in, 'type', 40, 'taskDueSoon');
+    $def = feishu_push_assert_type($type);
+    $cfg = feishu_push_effective();
+    $saved = isset($cfg['types'][$type]) ? $cfg['types'][$type] : array('webhookUrl' => '', 'template' => '');
+    $url = trim((string)in_str($in, 'url', 500));
+    if ($url === '') $url = (string)$saved['webhookUrl'];
+    if ($url === '') throw new ApiException('请先填写「' . $def['label'] . '」的 Webhook 地址');
+    if (!feishu_url_allowed($url)) throw new ApiException('Webhook 地址不合法：仅支持公网 http/https 地址');
+
+    $template = array_key_exists('template', $in) ? (string)$in['template'] : (string)$saved['template'];
+    $rendered = feishu_push_render_for_type($type, $template);
+    $payload = $rendered['payload'];
+    $payload['event'] = 'test';
+    $payload['eventLabel'] = '测试推送 · ' . $def['label'];
+    $payload['title'] = $def['label'] . '（测试）';
+    $payload['summary'] = '这是一条按类型发送的飞书推送测试消息，收到即表示该类型的 Webhook 可达。';
+    $payload['text'] = $rendered['text'];
+    $payload['sentAt'] = now_dt();
+    if (strpos($type, 'ops') === 0) {
+        $payload = ops_feishu_text_payload($rendered['text']);
+    }
+
+    $res = feishu_webhook_post_payload($payload, $url, 3, 8);
+    audit_log('发送飞书推送测试', '飞书推送 · ' . $def['label'], (empty($res['ok']) ? '失败' : '成功') . ' · HTTP ' . (isset($res['httpStatus']) ? $res['httpStatus'] : 0) . ' · ' . (isset($res['elapsedMs']) ? $res['elapsedMs'] : 0) . 'ms');
+    return array(
+        'ok' => !empty($res['ok']),
+        'httpStatus' => isset($res['httpStatus']) ? (int)$res['httpStatus'] : 0,
+        'errorType' => isset($res['errorType']) ? $res['errorType'] : '',
+        'error' => isset($res['error']) ? $res['error'] : '',
+        'response' => isset($res['response']) ? $res['response'] : '',
+        'elapsedMs' => isset($res['elapsedMs']) ? (int)$res['elapsedMs'] : 0
+    );
+}
+

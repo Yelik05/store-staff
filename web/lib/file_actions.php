@@ -54,9 +54,9 @@ function api_file_upload($in)
 
     $mime = upload_mime_probe($f['tmp_name']);
 
-    if ($type === 'reimburse' || $type === 'healthVerify') {
-        /* 报销附件 / 核验材料：图片或 PDF，单个不超过 10MB */
-        $label = $type === 'healthVerify' ? '核验材料' : '报销附件';
+    if ($type === 'reimburse' || $type === 'healthVerify' || $type === 'license') {
+        /* 报销附件 / 核验材料 / 执照证件：图片或 PDF，单个不超过 10MB */
+        $label = $type === 'healthVerify' ? '核验材料' : ($type === 'license' ? '证照文件' : '报销附件');
         $allow = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'pdf' => 'application/pdf');
         if (!isset($allow[$ext]) || $mime !== $allow[$ext]) {
             throw new ApiException($label . '支持 JPG、PNG、WEBP 或 PDF');
@@ -122,7 +122,8 @@ function api_file_upload($in)
     $typeCat = array(
         'reimburse' => 'reimburse', 'healthVerify' => 'health',
         'inventory' => 'inventory',
-        'healthCert' => 'staff', 'idFront' => 'staff', 'idBack' => 'staff', 'photo' => 'staff', 'rookieCert' => 'staff'
+        'healthCert' => 'staff', 'idFront' => 'staff', 'idBack' => 'staff', 'photo' => 'staff', 'rookieCert' => 'staff',
+        'license' => 'foodSafety'
     );
     $category = isset($in['category']) ? (string)$in['category'] : '';
     if (!isset($catDirs[$category])) $category = isset($typeCat[$type]) ? $typeCat[$type] : 'other';

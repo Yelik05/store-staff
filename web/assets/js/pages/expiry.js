@@ -372,6 +372,51 @@
       }
     }
 
+    /* 在多摄像头设备上挑选后置主摄，避开前置、超广角、长焦、微距与景深辅助镜头 */
+    function pickMainRearDeviceId(devices) {
+      var cams = (devices || []).filter(function (d) { return d.kind === 'videoinput' && d.deviceId; });
+      if (!cams.length) return '';
+      /* 设备标签为空时无法判断主摄，保持浏览器默认的后置选择，避免误切到前置 */
+      if (!cams.some(function (d) { return !!d.label; })) return '';
+      var front = /front|user|facetime|前置|正面/i;
+      var rear = /back|rear|environment|后置|背面/i;
+      var list = cams.filter(function (d) { return rear.test(d.label || ''); });
+      if (!list.length) list = cams.filter(function (d) { return !front.test(d.label || ''); });
+      if (!list.length) list = cams;
+      var avoid = /ultra|ultra-wide|超广角|tele|telephoto|长焦|macro|微距|depth|景深|辅助|fisheye|鱼眼/i;
+      var prefer = /主摄|main|standard|标准/i;
+      var best = null;
+      list.forEach(function (d) {
+        var label = d.label || '';
+        var score = 0;
+        if (avoid.test(label)) score -= 2;
+        else if (prefer.test(label)) score += 2;
+        if (!best || score > best.score) best = { id: d.deviceId, score: score };
+      });
+      return best ? best.id : '';
+    }
+
+    /* 先取到流拿到设备标签，再切到后置主摄；失败则保留原流 */
+    function refineToMainRear(stream) {
+      if (scanState.cameraRefined || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return Promise.resolve(stream);
+      scanState.cameraRefined = true;
+      var track = stream.getVideoTracks && stream.getVideoTracks()[0];
+      var settings = track && track.getSettings ? track.getSettings() : {};
+      if (settings.deviceId) scanState.deviceId = settings.deviceId;
+      return navigator.mediaDevices.enumerateDevices().then(function (devices) {
+        var id = pickMainRearDeviceId(devices);
+        if (!id || id === scanState.deviceId) return stream;
+        return navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { deviceId: { exact: id }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        }).then(function (next) {
+          scanState.deviceId = id;
+          stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+          return next;
+        }).catch(function () { return stream; });
+      }).catch(function () { return stream; });
+    }
+
     /* 高分辨率 + 连续对焦优先；advanced 不支持时浏览器会忽略，不阻塞取流 */
     function cameraConstraints(level) {
       if (level === 0) {
@@ -396,7 +441,11 @@
           }
         };
       }
-      return { audio: false, video: { facingMode: { ideal: 'environment' } } };
+      if (level === 2 && scanState.deviceId) {
+        return { audio: false, video: { deviceId: { exact: scanState.deviceId } } };
+      }
+      if (level === 3) return { audio: false, video: { facingMode: { ideal: 'environment' } } };
+      return { audio: false, video: true };
     }
 
     /* 首次进入等一次对焦完成再抽帧，随后尝试锁定曝光/白平衡 */
@@ -755,7 +804,7 @@
       if (modal && modal.footer) modal.footer.classList.add('scan-foot');
 
       function getCameraStream(level) {
-        if (level >= 3) return Promise.reject(new Error('no-camera'));
+        if (level >= 5) return Promise.reject(new Error('no-camera'));
         return navigator.mediaDevices.getUserMedia(cameraConstraints(level)).catch(function () {
           return getCameraStream(level + 1);
         });
@@ -797,7 +846,9 @@
           setHint('摄像头仍未打开：请检查系统权限或改用 HTTPS，也可以直接上传图片；点「继续扫描」可重试');
         }, 8000);
 
+        scanState.cameraRefined = false;
         getCameraStream(0)
+          .then(refineToMainRear)
           .then(function (stream) {
             if (scanState.openTimer) { clearTimeout(scanState.openTimer); scanState.openTimer = null; }
             if (scanState.stopped) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }

@@ -86,7 +86,7 @@
       }
 
       var listCard = U.el('div', { class: 'card' });
-      list.forEach(function (c) {
+      UI.renderChunked(listCard, list, function (c) {
         var row = U.el('div', { class: 'data-row data-row-link', role: 'button', tabindex: '0' }, [
           U.el('div', { class: 'data-row-main' }, [
             U.el('div', { class: 'chip-line', style: { marginBottom: '4px' } }, [
@@ -104,8 +104,8 @@
         row.addEventListener('keydown', function (e) {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(c); }
         });
-        listCard.appendChild(row);
-      });
+        return row;
+      }, { chunk: 30 });
       main.appendChild(listCard);
     }
 

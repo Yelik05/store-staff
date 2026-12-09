@@ -23,14 +23,22 @@ require_once __DIR__ . '/expiry_actions.php';
 require_once __DIR__ . '/daily_shift_actions.php';
 require_once __DIR__ . '/push_actions.php';
 require_once __DIR__ . '/food_safety_actions.php';
+require_once __DIR__ . '/food_safety_inspection_actions.php';
 require_once __DIR__ . '/scrap_actions.php';
+require_once __DIR__ . '/goods_loss_actions.php';
 require_once __DIR__ . '/review_actions.php';
 require_once __DIR__ . '/new_product_actions.php';
 require_once __DIR__ . '/certificate_actions.php';
 require_once __DIR__ . '/raise_actions.php';
 require_once __DIR__ . '/inventory_actions.php';
+require_once __DIR__ . '/dorm_actions.php';
 require_once __DIR__ . '/feie_printer.php';
 require_once __DIR__ . '/expiry_print_actions.php';
+require_once __DIR__ . '/order_sync_actions.php';
+require_once __DIR__ . '/customer_query_actions.php';
+require_once __DIR__ . '/hr_sync_actions.php';
+require_once __DIR__ . '/ops_actions.php';
+require_once __DIR__ . '/broadcast_actions.php';
 
 function api_routes()
 {
@@ -122,6 +130,9 @@ function api_routes()
         'settings.webhook.testPersonal' => 'api_personal_webhook_test',
         'settings.webhook.preview' => 'api_webhook_preview',
         'settings.webhook.logs' => 'api_webhook_logs',
+        'settings.feishuPush.preview' => 'api_feishu_push_preview',
+        'settings.feishuPush.test' => 'api_feishu_push_test',
+        'settings.feishuPush.logs' => 'api_feishu_push_logs',
 
         'leave.my' => 'api_leave_my',
         'leave.quick' => 'api_leave_quick',
@@ -163,9 +174,18 @@ function api_routes()
         'reimburse.pay' => 'api_reimburse_pay',
 
         'task.employee.list' => 'api_task_employee_list',
+        'task.employee.summary' => 'api_task_employee_summary',
         'task.employee.overdue' => 'api_task_overdue',
         'task.completed' => 'api_task_completed',
         'task.employee.submit' => 'api_task_employee_submit',
+        'task.check.get' => 'api_task_check_get',
+        'task.check.draftSave' => 'api_task_check_draft_save',
+        'task.check.submit' => 'api_task_check_submit',
+        'task.check.assignInfo' => 'api_task_check_assign_info',
+        'task.check.assign' => 'api_task_check_assign',
+        'task.admin.checklist.get' => 'api_task_admin_checklist_get',
+        'task.admin.checklist.save' => 'api_task_admin_checklist_save',
+        'task.employee.assign' => 'api_task_employee_assign',
         'task.reassign' => 'api_task_reassign',
         'task.admin.templates' => 'api_task_admin_templates',
         'task.admin.template.save' => 'api_task_admin_template_save',
@@ -174,6 +194,9 @@ function api_routes()
         'task.admin.instances' => 'api_task_admin_instances',
         'task.admin.review' => 'api_task_admin_review',
         'task.admin.approvals' => 'api_task_admin_approvals',
+        'task.admin.subtask.approvals' => 'api_task_admin_subtask_approvals',
+        'task.admin.assignment.review' => 'api_task_admin_assignment_review',
+        'task.admin.history' => 'api_task_admin_history',
         'task.admin.approval.review' => 'api_task_admin_approval_review',
         'task.admin.detail' => 'api_task_admin_detail',
         'task.kinds' => 'api_task_kinds',
@@ -243,13 +266,38 @@ function api_routes()
         'foodSafety.remove' => 'api_food_safety_remove',
         'foodSafety.scrap' => 'api_food_safety_scrap',
         'foodSafety.healthList' => 'api_food_safety_health_list',
+        'foodSafety.licenseGet' => 'api_food_safety_license_get',
+        'foodSafety.licenseSave' => 'api_food_safety_license_save',
+        'foodSafety.inspection.config' => 'api_food_safety_inspection_config',
+        'foodSafety.inspection.list' => 'api_food_safety_inspection_list',
+        'foodSafety.inspection.create' => 'api_food_safety_inspection_create',
+        'foodSafety.inspection.get' => 'api_food_safety_inspection_get',
+        'foodSafety.inspection.saveResult' => 'api_food_safety_inspection_save_result',
+        'foodSafety.inspection.submit' => 'api_food_safety_inspection_submit',
+        'foodSafety.inspection.revoke' => 'api_food_safety_inspection_revoke',
+        'foodSafety.inspection.rectifyReports' => 'api_food_safety_inspection_rectify_reports',
+        'foodSafety.inspection.issues' => 'api_food_safety_inspection_issues',
+        'foodSafety.inspection.issueRectify' => 'api_food_safety_inspection_issue_rectify',
+        'foodSafety.inspection.remove' => 'api_food_safety_inspection_remove',
         'inventory.get' => 'api_inventory_get',
         'inventory.overview' => 'api_inventory_overview',
         'inventory.save' => 'api_inventory_save',
         'inventory.import' => 'api_inventory_import',
+        'dorm.my' => 'api_dorm_my',
+        'dorm.pay' => 'api_dorm_pay',
+        'dorm.admin.list' => 'api_dorm_admin_list',
+        'dorm.admin.preview' => 'api_dorm_admin_preview',
+        'dorm.admin.save' => 'api_dorm_admin_save',
+        'dorm.admin.delete' => 'api_dorm_admin_delete',
+        'dorm.admin.detail' => 'api_dorm_admin_detail',
+        'dorm.admin.confirm' => 'api_dorm_admin_confirm',
         'scrap.list' => 'api_scrap_list',
         'scrap.save' => 'api_scrap_save',
         'scrap.remove' => 'api_scrap_remove',
+        'goodsLoss.list' => 'api_goods_loss_list',
+        'goodsLoss.save' => 'api_goods_loss_save',
+        'goodsLoss.remove' => 'api_goods_loss_remove',
+        'goodsLoss.paid' => 'api_goods_loss_paid',
         'review.list' => 'api_review_list',
         'review.add' => 'api_review_add',
         'review.reply' => 'api_review_reply',
@@ -267,6 +315,61 @@ function api_routes()
         'certificate.delete' => 'api_cert_delete',
         'certificate.summary' => 'api_cert_summary',
 
+        'orderSync.config' => 'api_order_sync_config',
+        'orderSync.save' => 'api_order_sync_save',
+        'orderSync.test' => 'api_order_sync_test',
+        'orderSync.run' => 'api_order_sync_run',
+        'orderSync.logs' => 'api_order_sync_logs',
+
+        'hrSync.config' => 'api_hr_sync_config',
+        'hrSync.save' => 'api_hr_sync_save',
+        'hrSync.test' => 'api_hr_sync_test',
+        'hrSync.testWebhook' => 'api_hr_sync_test_webhook',
+        'hrSync.run' => 'api_hr_sync_run',
+        'hrSync.logs' => 'api_hr_sync_logs',
+        'hrSync.attendance' => 'api_hr_sync_attendance',
+        'hrSync.schedule' => 'api_hr_sync_schedule',
+
+        'ops.summary' => 'api_ops_summary',
+        'ops.reminders' => 'api_ops_reminders',
+        'ops.reportList' => 'api_ops_report_list',
+        'ops.reportGet' => 'api_ops_report_get',
+        'ops.syncStatus' => 'api_ops_sync_status',
+        'ops.syncRun' => 'api_ops_sync_run',
+        'ops.syncLogs' => 'api_ops_sync_logs',
+        'ops.syncProbe' => 'api_ops_sync_probe',
+        'ops.config' => 'api_ops_config',
+        'ops.save' => 'api_ops_config_save',
+        'ops.test' => 'api_ops_test',
+        'ops.feishuTest' => 'api_ops_feishu_test',
+        'ops.run' => 'api_ops_run',
+        'ops.logs' => 'api_ops_logs',
+
+        'broadcast.config' => 'api_broadcast_config',
+        'broadcast.save' => 'api_broadcast_save',
+        'broadcast.queue' => 'api_broadcast_queue',
+        'broadcast.pending' => 'api_broadcast_pending',
+        'broadcast.mark' => 'api_broadcast_mark',
+        'broadcast.sweep' => 'api_broadcast_sweep',
+        'broadcast.backfill' => 'api_broadcast_backfill',
+        'broadcast.restoreMeal' => 'api_broadcast_restore_meal',
+        'broadcast.devboardTest' => 'api_broadcast_devboard_test',
+
+        'order.list' => 'api_order_list',
+        'order.get' => 'api_order_get',
+        'order.meals' => 'api_order_meals',
+        'order.broadcast.queue' => 'api_order_broadcast_queue',
+        'order.portalList' => 'api_order_portal_list',
+        'order.portalGet' => 'api_order_portal_get',
+
+        'customer.meta' => 'api_customer_query_meta',
+        'customer.query' => 'api_customer_query_orders',
+        'customer.refresh' => 'api_customer_query_refresh',
+        'customer.saveBanner' => 'api_customer_query_save_banner',
+        'customer.bannerUpload' => 'api_customer_query_banner_upload',
+        'customer.share' => 'api_customer_share',
+        'customer.config' => 'api_customer_query_config',
+
         'backup.export' => 'api_backup_export',
         'backup.restore' => 'api_backup_restore',
         'data.clear' => 'api_data_clear',
@@ -280,13 +383,30 @@ function api_routes()
 function api_system_build($in)
 {
     return array(
-        'build' => '202611303',
+        'build' => '2026122502',
         'appToken' => true,
         'appPush' => true,
+        'cronEntry' => is_file(APP_ROOT . '/cron.php'),
+        'taskBatchCard' => function_exists('feishu_webhook_due_batch_payload'),
+        'taskCheckAssign' => function_exists('api_task_check_assign'),
+        'taskCheckComplete' => function_exists('task_checklist_ensure_complete'),
+        'overdueRouteByAssignee' => function_exists('feishu_webhook_scan_reminder_overdue_personal'),
         'attendanceImportRow' => function_exists('attendance_import_row'),
         'salaryImportRow' => function_exists('salary_import_row'),
         'attendanceFeishuMatch' => true,
         'salaryFeishuMatch' => true,
+        'orderSync' => function_exists('order_sync_tick'),
+        'orderPortal' => function_exists('api_order_portal_list'),
+        'orderSyncVersion' => '2026122001',
+        'hrSync' => function_exists('hr_sync_tick'),
+        'hrSyncVersion' => '2026122501',
+        'opsSync' => function_exists('ops_sync_tick'),
+        'opsSyncVersion' => '2026120701',
+        'opsReminder' => function_exists('api_ops_reminders'),
+        'opsReport' => function_exists('api_ops_report_list'),
+        'broadcast' => function_exists('broadcast_sweep'),
+        'broadcastVersion' => '2026120901',
+        'customerQueryVersion' => '2026122301',
         'phpVersion' => PHP_VERSION
     );
 }

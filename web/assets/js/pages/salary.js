@@ -33,8 +33,10 @@
     var hidden = sessionStorage.getItem('ts_salary_hidden') === '1';
     var months = [];
     var current = '';
+    var ses = Auth.current() || {};
+    var scope = String(ses.accountId || ses.staffId || '');
 
-    api.getMySalaryMonths().then(function (list) {
+    api.cached('salary.months:' + scope, 60000, api.getMySalaryMonths).then(function (list) {
       months = list || [];
       if (!months.length) {
         renderEmpty();
@@ -54,7 +56,9 @@
     function load(month) {
       main.innerHTML = '';
       main.appendChild(UI.skeleton(3));
-      api.getSalary(month).then(function (salary) {
+      api.cached('salary.get:' + scope + ':' + month, 30000, function () {
+        return api.getSalary(month);
+      }).then(function (salary) {
         main.innerHTML = '';
         main.appendChild(render(salary, month));
       }).catch(function (e) {

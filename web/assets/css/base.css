@@ -3853,10 +3853,13 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
   background: var(--card); border: 1px solid var(--line-hair); border-radius: 14px;
   padding: 14px 16px 0; margin-bottom: 10px;
 }
-.tlc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.tlc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; cursor: pointer; user-select: none; }
+.tlc-head:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 6px; }
 .tlc-title { display: flex; align-items: flex-start; gap: 8px; font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.4; }
 .tlc-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); margin-top: 7px; flex: none; }
-.tlc-status { flex: none; }
+.tlc-status { flex: none; display: flex; align-items: center; gap: 6px; }
+.tlc-collapse { display: inline-flex; align-items: center; justify-content: center; color: var(--ink-3); }
+.tlc-body { overflow: hidden; }
 .tlc-desc {
   margin-top: 8px; font-size: 12.5px; color: var(--ink-2); line-height: 1.55;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -4006,6 +4009,32 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
 .fs-health-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .fs-health-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
+/* 执照证件公示 */
+.fs-license-body { display: flex; flex-direction: column; gap: 12px; }
+.fs-license-body > p { margin: 0; }
+.fs-license-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.fs-license-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+}
+.fs-license-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fs-license-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.fs-license-preview {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  min-height: 132px; overflow: hidden; border-radius: 9px;
+  border: 1px dashed var(--line); background: var(--surface-2);
+}
+.fs-license-preview.is-clickable { cursor: pointer; border-style: solid; }
+.fs-license-img { width: 100%; height: 132px; object-fit: contain; background: #fff; }
+.fs-license-doc { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.fs-license-doc-icon { color: var(--brand); display: inline-flex; }
+.fs-license-empty { font-size: 12.5px; color: var(--ink-3); }
+.fs-license-meta { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
+.fs-license-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .fs-license-grid { grid-template-columns: 1fr; }
+}
+
 /* 测油换油：一次录入多个炸炉 + 按日期横向表格 */
 .fs-month-bar {
   display: flex; align-items: center; gap: 8px;
@@ -4108,6 +4137,76 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
 .scrap-item-qty { flex: none; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .scrap-item-meta { display: block; margin-top: 1px; font-size: 11px; line-height: 1.5; color: var(--ink-3); }
 .scrap-hist-note { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
+
+/* 货损货赔 */
+.gl-sum {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px; padding: 0 16px 12px;
+}
+.gl-sum-item {
+  padding: 9px 10px; border-radius: 10px; background: var(--surface-2);
+  display: flex; flex-direction: column; gap: 2px; text-align: center;
+}
+.gl-sum-value { font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.gl-sum-value.is-warn { color: var(--danger); }
+.gl-sum-label { font-size: 11.5px; color: var(--ink-3); }
+.gl-items { display: flex; flex-direction: column; }
+.gl-row {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; margin-bottom: 8px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+}
+.gl-row-top { display: flex; gap: 6px; align-items: center; }
+.gl-row-top .gl-name { flex: 1 1 auto; min-width: 0; }
+.gl-row-top .gl-spec { flex: 0 1 96px; min-width: 0; }
+.gl-row-top .gl-qty { flex: 0 0 64px; }
+.gl-row-top .gl-unit { flex: 0 0 64px; }
+.gl-row-mid, .gl-row-bot { display: flex; gap: 8px; align-items: flex-end; }
+.gl-field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.gl-field-label { font-size: 11.5px; color: var(--ink-3); }
+.gl-history { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 14px; }
+.gl-hist {
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card, #fff);
+}
+.gl-hist-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gl-hist-date {
+  flex: none; font-size: 15px; font-weight: 700; letter-spacing: .01em;
+  font-variant-numeric: tabular-nums;
+}
+.gl-hist-op { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-hist-status {
+  flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  background: var(--danger-soft, #FDECEC); color: var(--danger);
+}
+.gl-hist-status.is-paid { background: var(--success-soft, #E8F6ED); color: var(--success); }
+.gl-hist-link {
+  flex: none; margin-left: auto; border: 0; background: transparent; padding: 0;
+  font-size: 12.5px; color: var(--ink-3);
+}
+.gl-hist-link:hover { color: var(--brand, #E10600); }
+.gl-hist-del {
+  flex: none; border: 0; background: transparent; padding: 0 0 0 4px;
+  font-size: 12.5px; color: var(--ink-3);
+}
+.gl-hist-del:hover { color: var(--danger); }
+.gl-items-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px 8px; margin-top: 10px;
+}
+.gl-item { min-width: 0; padding: 6px 9px; border-radius: 8px; background: var(--surface-2); }
+.gl-item-main { display: flex; align-items: baseline; gap: 6px; }
+.gl-item-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gl-item-qty { flex: none; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.gl-item-meta { display: block; margin-top: 1px; font-size: 11px; line-height: 1.5; color: var(--ink-3); }
+.gl-item-amount { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.gl-hist-total { margin-top: 6px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.gl-hist-note { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
+@media (max-width: 380px) {
+  .gl-row-top { flex-wrap: wrap; }
+  .gl-row-top .gl-name { flex: 1 1 100%; }
+  .gl-row-mid, .gl-row-bot { flex-direction: column; align-items: stretch; }
+}
 
 /* 综合星级 */
 .rating-hero { padding: 18px 16px 16px; text-align: center; }
@@ -4239,10 +4338,14 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
 }
 
 /* ---------- 效期打印独立页 ---------- */
+/* 桌面端 staff-app 默认 overflow:hidden 会让 sticky 失效，打印页需放开 */
+body[data-page="expiry-print"] .staff-app,
+body[data-page="cashier-expiry"] .staff-app { overflow: visible; }
 .ep-search { width: 100%; margin-top: 8px; height: 38px; }
 .ep-layout { display: flex; align-items: flex-start; gap: 10px; min-height: 56vh; }
 .ep-cats {
-  flex: 0 0 34%; max-width: 150px; max-height: 68vh; overflow: auto;
+  position: sticky; top: 12px; align-self: flex-start;
+  flex: 0 0 34%; max-width: 150px; max-height: calc(100vh - 24px); overflow: auto;
   display: flex; flex-direction: column; gap: 2px;
   padding: 6px; border-radius: 10px; background: var(--bg-2);
 }
@@ -4253,6 +4356,7 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
 }
 .ep-cat.active { background: var(--white); color: var(--ink); font-weight: 600; box-shadow: 0 1px 4px rgba(0, 0, 0, .06); }
 .ep-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.ep-group { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 12px; }
 .ep-material {
   padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px;
   background: var(--white); cursor: pointer;
@@ -4296,4 +4400,15 @@ html[data-theme="dark"] body.staff-theme .profile-duo > .card.card-white { backg
 }
 .ep-copy.active { color: var(--brand); font-weight: 600; }
 .ep-copy-check { display: flex; color: var(--brand); }
+.ep-copies-card {
+  margin-top: 12px; padding: 2px 12px 4px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--fill-1, rgba(0,0,0,0.02));
+}
+.ep-copies-title { padding: 10px 2px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.ep-copies-card .ep-copy:last-child { border-bottom: 0; }
+.table-group-row td {
+  background: var(--fill-1, rgba(0,0,0,0.03));
+  font-size: 13px; font-weight: 600; color: var(--muted);
+}
 .ep-sheet-ok { width: 100%; margin-top: 16px; }

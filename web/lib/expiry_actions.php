@@ -12,6 +12,7 @@ function expiry_category_out($r)
         'id' => $r['id'],
         'name' => $r['name'],
         'sortOrder' => (int)$r['sort_order'],
+        'pinned' => !empty($r['pinned']),
         'enabled' => (bool)$r['enabled'],
         'createdAt' => iso($r['created_at']),
         'updatedAt' => iso($r['updated_at'])
@@ -162,6 +163,7 @@ function api_expiry_category_save($in)
     if ($name === '') throw new ApiException('请填写分类名称');
     if (mb_strlen($name) > 20) throw new ApiException('分类名称不能超过 20 个字');
     $sortOrder = isset($in['sortOrder']) ? (int)$in['sortOrder'] : 0;
+    $pinned = !empty($in['pinned']);
     $enabled = !isset($in['enabled']) || $in['enabled'] !== false;
     $st = db()->prepare('SELECT id FROM expiry_categories WHERE name = ? AND id <> ?');
     $st->execute(array($name, $id));
@@ -170,13 +172,13 @@ function api_expiry_category_save($in)
     if ($id !== '') {
         $old = expiry_category_row($id);
         if (!$old) throw new ApiException('分类不存在', 'NOT_FOUND', 404);
-        $st = db()->prepare('UPDATE expiry_categories SET name=?, sort_order=?, enabled=?, updated_at=? WHERE id=?');
-        $st->execute(array($name, $sortOrder, $enabled ? 1 : 0, now_dt(), $id));
+        $st = db()->prepare('UPDATE expiry_categories SET name=?, sort_order=?, pinned=?, enabled=?, updated_at=? WHERE id=?');
+        $st->execute(array($name, $sortOrder, $pinned ? 1 : 0, $enabled ? 1 : 0, now_dt(), $id));
         audit_log('修改效期分类', $name, $enabled ? '启用' : '停用');
     } else {
         $id = expiry_uid('EC');
-        $st = db()->prepare('INSERT INTO expiry_categories (id, name, sort_order, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?)');
-        $st->execute(array($id, $name, $sortOrder, $enabled ? 1 : 0, now_dt(), now_dt()));
+        $st = db()->prepare('INSERT INTO expiry_categories (id, name, sort_order, pinned, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?)');
+        $st->execute(array($id, $name, $sortOrder, $pinned ? 1 : 0, $enabled ? 1 : 0, now_dt(), now_dt()));
         audit_log('新增效期分类', $name, '');
     }
     return array('id' => $id);

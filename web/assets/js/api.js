@@ -10,6 +10,39 @@
     return e;
   }
 
+  /* 现场照片上传前压缩：最长边 1600px、JPEG 0.82；失败时回退原图，不阻塞提交 */
+  function compressPhoto(file) {
+    if (!file || !/^image\//.test(file.type || '') || file.type === 'image/gif') return Promise.resolve(file);
+    if (!window.createImageBitmap || !document.createElement) return Promise.resolve(file);
+    return createImageBitmap(file, { imageOrientation: 'from-image' })
+      .catch(function () { return createImageBitmap(file); })
+      .then(function (bmp) {
+        var scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+        if (scale >= 0.9 && file.size <= 1024 * 1024) {
+          if (bmp.close) bmp.close();
+          return file;
+        }
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bmp.width * scale));
+        canvas.height = Math.max(1, Math.round(bmp.height * scale));
+        canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        if (bmp.close) bmp.close();
+        return new Promise(function (resolve) {
+          canvas.toBlob(function (blob) {
+            if (!blob || blob.size >= file.size) return resolve(file);
+            var name = String(file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg';
+            try {
+              resolve(new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() }));
+            } catch (e) {
+              blob.name = name;
+              resolve(blob);
+            }
+          }, 'image/jpeg', 0.82);
+        });
+      })
+      .catch(function () { return file; });
+  }
+
   /* 服务端 500 / 非 JSON 时按“实际失败的接口”给出对应迁移脚本，避免笼统指向旧表清单 */
   var ACTION_TABLE_HINTS = {
     'review.list': { table: 'platform_reviews', file: 'migrations/20261203_platform_reviews.sql' },
@@ -29,9 +62,59 @@
     'scrap.list': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
     'scrap.save': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
     'scrap.remove': { table: 'material_scraps', file: 'migrations/20261202_material_scrap.sql' },
+    'goodsLoss.list': { table: 'goods_loss_records', file: 'migrations/20261214_goods_loss.sql' },
+    'goodsLoss.save': { table: 'goods_loss_records', file: 'migrations/20261214_goods_loss.sql' },
+    'goodsLoss.remove': { table: 'goods_loss_records', file: 'migrations/20261214_goods_loss.sql' },
+    'goodsLoss.paid': { table: 'goods_loss_records', file: 'migrations/20261214_goods_loss.sql' },
+    'orderSync.config': { table: 'tastien_sync_config 等同步表', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'orderSync.save': { table: 'tastien_sync_config 等同步表', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'orderSync.test': { table: 'tastien_sync_config 等同步表', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'orderSync.run': { table: 'tastien_sync_config 等同步表', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'orderSync.logs': { table: 'tastien_sync_logs', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'hrSync.config': { table: 'hr_sync_config 等 HR 同步表', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.save': { table: 'hr_sync_config 等 HR 同步表', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.test': { table: 'hr_sync_config 等 HR 同步表', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.run': { table: 'hr_sync_config 等 HR 同步表', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.logs': { table: 'hr_sync_logs', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.attendance': { table: 'hr_attendance_daily', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'hrSync.schedule': { table: 'hr_schedules', file: 'migrations/20261225_hr_schedule_attendance.sql' },
+    'order.list': { table: 'tastien_orders', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'order.get': { table: 'tastien_orders', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'order.meals': { table: 'tastien_meal_logs', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'order.broadcast.queue': { table: 'tastien_broadcast_queue', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'broadcast.config': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.save': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.queue': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.pending': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.mark': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.sweep': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.backfill': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.restoreMeal': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'broadcast.devboardTest': { table: 'broadcast_queue', file: 'migrations/20261209_broadcast_queue.sql' },
+    'order.portalList': { table: 'tastien_orders', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'order.portalGet': { table: 'tastien_orders / tastien_meal_logs', file: 'migrations/20261216_tastien_order_sync.sql' },
+    'dorm.my': { table: 'dorm_bills / dorm_bill_shares / dorm_payments', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.pay': { table: 'dorm_bills / dorm_bill_shares / dorm_payments', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.list': { table: 'dorm_bills / dorm_bill_shares / dorm_payments', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.preview': { table: 'dorm_bill_shares', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.save': { table: 'dorm_bills / dorm_bill_shares', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.delete': { table: 'dorm_bills / dorm_bill_shares', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.detail': { table: 'dorm_bill_shares / dorm_payments', file: 'migrations/20261204_dorm_bill_days.sql' },
+    'dorm.admin.confirm': { table: 'dorm_payments', file: 'migrations/20261204_dorm_bill_days.sql' },
     'foodSafety.list': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' },
     'foodSafety.save': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' },
-    'foodSafety.remove': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' }
+    'foodSafety.remove': { table: 'food_safety_records', file: 'migrations/20261130_food_safety.sql' },
+    'foodSafety.inspection.config': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.list': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.create': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.get': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.saveResult': { table: 'inspection_results', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.submit': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.revoke': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.rectifyReports': { table: 'inspection_issues', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.issues': { table: 'inspection_issues', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.issueRectify': { table: 'inspection_issues', file: 'migrations/20261215_food_safety_inspection.sql' },
+    'foodSafety.inspection.remove': { table: 'inspection_records', file: 'migrations/20261215_food_safety_inspection.sql' }
   };
 
   function dbHint(action, status, code) {
@@ -103,6 +186,24 @@
 
   function num(v) { return U.num(v); }
 
+  /* 只读接口短缓存：同一 key 的并发请求合并，命中内存/sessionStorage 时立即返回 */
+  var inflightCache = {};
+  function cached(key, ttl, fn) {
+    var hit = U.cache.read(key, ttl);
+    if (hit.hit) return Promise.resolve(hit.value);
+    if (inflightCache[key]) return inflightCache[key];
+    var p = fn().then(function (value) {
+      U.cache.set(key, value);
+      delete inflightCache[key];
+      return value;
+    }, function (e) {
+      delete inflightCache[key];
+      throw e;
+    });
+    inflightCache[key] = p;
+    return p;
+  }
+
   function calcSalary(o) {
     var gross = U.round2(num(o.baseSalary) + num(o.postAllowance) + num(o.performancePay) +
       num(o.fullAttendance) + num(o.dailyOvertimePay) + num(o.statutoryHolidayPay) +
@@ -157,6 +258,7 @@
       return call('auth.login', params).then(function (res) {
         if (res && res.session) Auth.setSession(res.session);
         if (res && res.role) Auth.setPortal(res.role);
+        if (U.cache) U.cache.invalidate('');
         return res;
       });
     },
@@ -164,6 +266,7 @@
     logout: function () {
       return call('auth.logout').catch(function () { return { ok: true }; }).then(function (r) {
         Auth.logout();
+        if (U.cache) U.cache.invalidate('');
         return r;
       });
     },
@@ -196,8 +299,8 @@
         var ext = String(file.name || '').split('.').pop().toLowerCase();
         var isPdf = ext === 'pdf' || file.type === 'application/pdf';
         var isImg = ['jpg', 'jpeg', 'png', 'webp', 'gif'].indexOf(ext) >= 0 || /^image\/(jpeg|png|webp|gif)/.test(file.type);
-        if (type === 'reimburse' || type === 'healthVerify') {
-          var label = type === 'healthVerify' ? '核验材料' : '报销附件';
+        if (type === 'reimburse' || type === 'healthVerify' || type === 'license') {
+          var label = type === 'healthVerify' ? '核验材料' : (type === 'license' ? '证照文件' : '报销附件');
           var reimburseOk = ['jpg', 'jpeg', 'png', 'webp', 'pdf'].indexOf(ext) >= 0 || isPdf || isImg;
           if (!reimburseOk) return reject(err(label + '支持 JPG、PNG、WEBP 或 PDF'));
           if (file.size > 10 * 1024 * 1024) return reject(err(label + '单个不能超过 10MB'));
@@ -212,11 +315,15 @@
           var limit = type === 'photo' ? 10 * 1024 * 1024 : 20 * 1024 * 1024;
           if (file.size > limit) return reject(err('图片大小超过限制，' + (type === 'photo' ? '照片不超过 10MB' : '证件不超过 20MB')));
         }
-        var fd = new FormData();
-        fd.append('file', file);
-        fd.append('type', type || 'idFront');
-        if (category) fd.append('category', category);
-        call('file.upload', fd).then(resolve).catch(reject);
+        function send(f) {
+          var fd = new FormData();
+          fd.append('file', f);
+          fd.append('type', type || 'idFront');
+          if (category) fd.append('category', category);
+          call('file.upload', fd).then(resolve).catch(reject);
+        }
+        if (type === 'photo') compressPhoto(file).then(send);
+        else send(file);
       });
     },
 
@@ -268,6 +375,9 @@
     testPersonalWebhook: function (params) { return call('settings.webhook.testPersonal', params || {}); },
     previewWebhookTemplate: function (params) { return call('settings.webhook.preview', params || {}); },
     webhookLogs: function (params) { return call('settings.webhook.logs', params || {}); },
+    feishuPushPreview: function (params) { return call('settings.feishuPush.preview', params || {}); },
+    feishuPushTest: function (params) { return call('settings.feishuPush.test', params || {}); },
+    feishuPushLogs: function (params) { return call('settings.feishuPush.logs', params || {}); },
 
     /* ---------- 排休 ---------- */
     getMyLeave: function (month) { return call('leave.my', { month: month }); },
@@ -311,11 +421,84 @@
     inventorySave: function (params) { return call('inventory.save', params || {}); },
     inventoryImport: function (params) { return call('inventory.import', params || {}); },
     foodSafetyHealthList: function () { return call('foodSafety.healthList', {}); },
+    foodSafetyLicenseGet: function () { return call('foodSafety.licenseGet', {}); },
+    foodSafetyLicenseSave: function (params) { return call('foodSafety.licenseSave', params || {}); },
+
+    /* 食安巡检 */
+    inspectionConfig: function () { return call('foodSafety.inspection.config', {}); },
+    inspectionList: function (params) { return call('foodSafety.inspection.list', params || {}); },
+    inspectionCreate: function (params) { return call('foodSafety.inspection.create', params || {}); },
+    inspectionGet: function (params) { return call('foodSafety.inspection.get', params || {}); },
+    inspectionSaveResult: function (params) { return call('foodSafety.inspection.saveResult', params || {}); },
+    inspectionSubmit: function (params) { return call('foodSafety.inspection.submit', params || {}); },
+    inspectionRevoke: function (params) { return call('foodSafety.inspection.revoke', params || {}); },
+    inspectionRectifyReports: function (params) { return call('foodSafety.inspection.rectifyReports', params || {}); },
+    inspectionIssues: function (params) { return call('foodSafety.inspection.issues', params || {}); },
+    inspectionIssueRectify: function (params) { return call('foodSafety.inspection.issueRectify', params || {}); },
+    inspectionRemove: function (params) { return call('foodSafety.inspection.remove', params || {}); },
 
     /* 物料报废 */
     scrapList: function (params) { return call('scrap.list', params || {}); },
     scrapSave: function (params) { return call('scrap.save', params); },
     scrapRemove: function (params) { return call('scrap.remove', params); },
+
+    /* 货损货赔 */
+    goodsLossList: function (params) { return call('goodsLoss.list', params || {}); },
+    goodsLossSave: function (params) { return call('goodsLoss.save', params); },
+    goodsLossRemove: function (params) { return call('goodsLoss.remove', params); },
+    goodsLossPaid: function (params) { return call('goodsLoss.paid', params); },
+
+    /* 塔斯汀订单 / 出餐同步 */
+    orderSyncConfig: function () { return call('orderSync.config', {}); },
+    orderSyncSave: function (params) { return call('orderSync.save', params || {}); },
+    orderSyncTest: function () { return call('orderSync.test', {}); },
+    orderSyncRun: function (params) { return call('orderSync.run', params || {}); },
+    orderSyncLogs: function () { return call('orderSync.logs', {}); },
+
+    hrSyncConfig: function () { return call('hrSync.config', {}); },
+    hrSyncSave: function (params) { return call('hrSync.save', params || {}); },
+    hrSyncTest: function (params) { return call('hrSync.test', params || {}); },
+    hrSyncTestWebhook: function (params) { return call('hrSync.testWebhook', params || {}); },
+    hrSyncRun: function (params) { return call('hrSync.run', params || {}); },
+    hrSyncLogs: function () { return call('hrSync.logs', {}); },
+    hrAttendance: function (params) { return call('hrSync.attendance', params || {}); },
+    hrSchedule: function (params) { return call('hrSync.schedule', params || {}); },
+    orderList: function (params) { return call('order.list', params || {}); },
+    orderGet: function (orderId) { return call('order.get', { orderId: orderId }); },
+    orderMeals: function (params) { return call('order.meals', params || {}); },
+    orderBroadcastQueue: function (params) { return call('order.broadcast.queue', params || {}); },
+    /* ---------- 播报设置（仅超管） ---------- */
+    broadcastConfig: function () { return call('broadcast.config', {}); },
+    broadcastSave: function (config) { return call('broadcast.save', { config: config || {} }); },
+    broadcastQueue: function (params) { return call('broadcast.queue', params || {}); },
+    broadcastPending: function (params) { return call('broadcast.pending', params || {}); },
+    broadcastMark: function (params) { return call('broadcast.mark', params || {}); },
+    broadcastSweep: function (params) { return call('broadcast.sweep', params || {}); },
+    broadcastBackfill: function (params) { return call('broadcast.backfill', params || {}); },
+    broadcastRestoreMeal: function (params) { return call('broadcast.restoreMeal', params || {}); },
+    broadcastDevboardTest: function (params) { return call('broadcast.devboardTest', params || {}); },
+    orderPortalList: function (params) { return call('order.portalList', params || {}); },
+    orderPortalGet: function (orderId) { return call('order.portalGet', { orderId: orderId }); },
+
+    /* 顾客自助查询 */
+    customerShare: function () { return call('customer.share', {}); },
+    customerConfig: function () { return call('customer.config', {}); },
+    customerSaveBanner: function (params) { return call('customer.saveBanner', params || {}); },
+    customerBannerUpload: function (file) {
+      var fd = new FormData();
+      fd.append('file', file);
+      return call('customer.bannerUpload', fd);
+    },
+
+    /* 宿舍水电 */
+    dormMy: function () { return call('dorm.my', {}); },
+    dormPay: function (params) { return call('dorm.pay', params || {}); },
+    dormAdminList: function () { return call('dorm.admin.list', {}); },
+    dormAdminPreview: function (month) { return call('dorm.admin.preview', { month: month }); },
+    dormAdminSave: function (params) { return call('dorm.admin.save', params || {}); },
+    dormAdminDelete: function (id) { return call('dorm.admin.delete', { id: id }); },
+    dormAdminDetail: function (id) { return call('dorm.admin.detail', { id: id }); },
+    dormAdminConfirm: function (params) { return call('dorm.admin.confirm', params || {}); },
 
     /* 综合星级 */
     reviewList: function () { return call('review.list', {}); },
@@ -351,7 +534,9 @@
     listShifts: function (params) { return call('shift.list', params || {}); },
     reviewShift: function (params) { return call('shift.review', params); },
 
-    noticeList: function (category, page) { return call('notice.employee.list', { category: category || '', page: page || '' }); },
+    noticeList: function (category, page, pageSize) {
+      return call('notice.employee.list', { category: category || '', page: page || '', pageSize: pageSize || '' });
+    },
     noticeUnread: function () { return call('notice.unread', {}); },
     noticeGet: function (id) { return call('notice.employee.get', { id: id }); },
     markNoticeRead: function (id) { return call('notice.markRead', { id: id }); },
@@ -398,9 +583,18 @@
 
     /* ---------- 任务下发 ---------- */
     taskMyList: function () { return call('task.employee.list', {}); },
+    taskSummary: function () { return call('task.employee.summary', {}); },
     taskCompleted: function (params) { return call('task.completed', params || {}); },
     taskOverdue: function (params) { return call('task.employee.overdue', params || {}); },
     submitTask: function (params) { return call('task.employee.submit', params); },
+    taskCheckGet: function (params) { return call('task.check.get', params || {}); },
+    saveTaskCheckDraft: function (params) { return call('task.check.draftSave', params || {}); },
+    submitTaskCheck: function (params) { return call('task.check.submit', params || {}); },
+    taskCheckAssignInfo: function (params) { return call('task.check.assignInfo', params || {}); },
+    assignTaskCheck: function (params) { return call('task.check.assign', params || {}); },
+    adminTaskChecklist: function (templateId) { return call('task.admin.checklist.get', { templateId: templateId }); },
+    saveTaskChecklist: function (params) { return call('task.admin.checklist.save', params || {}); },
+    assignTask: function (params) { return call('task.employee.assign', params); },
     reassignTask: function (params) { return call('task.reassign', params); },
     adminTaskTemplates: function () { return call('task.admin.templates', {}); },
     saveTaskTemplate: function (params) { return call('task.admin.template.save', params); },
@@ -414,8 +608,23 @@
     adminTaskInstances: function (params) { return call('task.admin.instances', params || {}); },
     reviewTask: function (params) { return call('task.admin.review', params); },
     adminTaskApprovals: function (params) { return call('task.admin.approvals', params || {}); },
+    adminTaskSubtaskApprovals: function (params) { return call('task.admin.subtask.approvals', params || {}); },
+    reviewTaskAssignment: function (params) { return call('task.admin.assignment.review', params); },
+    adminTaskHistory: function (params) { return call('task.admin.history', params || {}); },
     reviewTaskApproval: function (params) { return call('task.admin.approval.review', params); },
     taskDetail: function (id) { return call('task.admin.detail', { id: id }); },
+
+    /* ---------- 运营提醒（塔塔运营通只读同步） ---------- */
+    opsSummary: function () { return call('ops.summary', {}); },
+    opsReminders: function (params) { return call('ops.reminders', params || {}); },
+    opsReportList: function () { return call('ops.reportList', {}); },
+    opsReportGet: function (params) { return call('ops.reportGet', params || {}); },
+    opsConfig: function () { return call('ops.config', {}); },
+    opsSaveConfig: function (params) { return call('ops.save', params || {}); },
+    opsTest: function () { return call('ops.test', {}); },
+    opsFeishuTest: function () { return call('ops.feishuTest', {}); },
+    opsRun: function () { return call('ops.run', {}); },
+    opsLogs: function () { return call('ops.logs', {}); },
 
     /* ---------- 考勤台账 ---------- */
     getAttendance: function (month) { return call('attendance.list', { month: month }); },
@@ -473,6 +682,9 @@
   Api.calcSalary = calcSalary;
   Api.gradeOf = gradeOf;
   Api.expiryInfo = expiryInfo;
+  /* 页面可显式使用的只读短缓存与失效入口 */
+  Api.cached = cached;
+  Api.invalidate = function (prefix) { U.cache.invalidate(prefix); };
 
   global.api = Api;
 })(window);

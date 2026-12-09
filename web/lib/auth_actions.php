@@ -417,6 +417,17 @@ function api_staff_save_me($in)
         }
     }
 
+    /* 住宿登记：勾选后首页显示「宿舍水电」入口 */
+    if (array_key_exists('dorm', $in) && !is_array($in['dorm'])) {
+        $dorm = in_bool($in, 'dorm') ? 1 : 0;
+        $oldDorm = isset($staff['dorm']) ? (int)$staff['dorm'] : 0;
+        if ($dorm !== $oldDorm) {
+            $sets[] = 'dorm = ?';
+            $args[] = $dorm;
+            $logs[] = array('住宿', $oldDorm ? '住宿舍' : '不住宿舍', $dorm ? '住宿舍' : '不住宿舍');
+        }
+    }
+
     if (array_key_exists('avatar', $in) && !is_array($in['avatar'])) {
         $avatar = trim((string)$in['avatar']);
         if ($avatar !== '' && !preg_match('/\.(jpg|jpeg|png|webp|gif)$/i', $avatar)) {

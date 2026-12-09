@@ -163,6 +163,7 @@ function api_staff_profile($in)
         'status' => $staff['status'],
         'phone' => $staff['phone'],
         'hireDate' => $staff['hire_date'] ? $staff['hire_date'] : '',
+        'dorm' => isset($staff['dorm']) ? (int)$staff['dorm'] : 0,
         'isSelf' => $isSelf,
         'isSuper' => $isSuper,
         'canEdit' => $isSuper && !$isSelf,
@@ -341,6 +342,12 @@ function api_staff_update($in)
             $sets[] = 'address = ?';
             $args[] = in_str($patch, 'address', 200);
             $log[] = '更新居住地址';
+        }
+        if (array_key_exists('dorm', $patch)) {
+            $dorm = in_bool($patch, 'dorm') ? 1 : 0;
+            $sets[] = 'dorm = ?';
+            $args[] = $dorm;
+            $log[] = '住宿：' . ($dorm ? '住宿舍' : '不住宿舍');
         }
         if (array_key_exists('feishuId', $patch)) {
             $fid = trim((string)$patch['feishuId']);

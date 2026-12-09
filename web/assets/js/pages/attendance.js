@@ -14,7 +14,11 @@
     function load() {
       main.innerHTML = '';
       main.appendChild(UI.skeleton(3));
-      api.myAttendance(state.month).then(function (res) {
+      var ses = Auth.current() || {};
+      var key = 'attendance.my:' + (ses.accountId || ses.staffId || '') + ':' + state.month;
+      api.cached(key, 30000, function () {
+        return api.myAttendance(state.month);
+      }).then(function (res) {
         state.data = res;
         paint();
       }).catch(function (e) {
@@ -37,14 +41,16 @@
       ]);
       main.appendChild(summary);
 
+      if (res.source) main.appendChild(sourceNote(res.source));
+
       if (!res.days || !res.days.length) {
         main.appendChild(U.el('div', { class: 'card', style: { marginTop: '10px' } }, [
           UI.emptyState({
             icon: 'clock', title: '本月暂无考勤记录',
-            desc: '考勤日报导入后，这里会显示你的打卡与工时明细。'
+            desc: res.source ? 'HR 平台门店考勤日报同步后，这里会显示你的打卡与工时明细。' : '考勤日报导入后，这里会显示你的打卡与工时明细。'
           })
         ]));
-        main.appendChild(U.el('p', { class: 'small muted text-center', style: { marginTop: '10px' }, text: '考勤以门店导入的考勤日报为准，如有疑问请联系店长核对。' }));
+        main.appendChild(U.el('p', { class: 'small muted text-center', style: { marginTop: '10px' }, text: sourceLine(res.source) }));
         return;
       }
 
@@ -54,8 +60,22 @@
 
       main.appendChild(U.el('p', {
         class: 'small muted text-center', style: { marginTop: '10px' },
-        text: '仅展示打卡与工时字段；本门店考勤日报不含迟到/早退判定，异常以工时差异与确认状态标注。'
+        text: sourceLine(res.source) + ' 仅展示打卡与工时字段；本门店考勤日报不含迟到/早退判定，异常以工时差异与确认状态标注。'
       }));
+    }
+
+    function sourceNote(source) {
+      var text = source.type === 'hr'
+        ? '数据来源：' + source.name + (source.syncedAt ? ' · 最近同步 ' + U.fmtTime(source.syncedAt) : ' · 尚未同步')
+        : '数据来源：' + (source.name || '门店导入的考勤日报') + (source.syncedAt ? ' · 更新于 ' + U.fmtTime(source.syncedAt) : '');
+      return U.el('p', { class: 'small muted', style: { margin: '6px 0 0' }, text: text });
+    }
+
+    function sourceLine(source) {
+      if (source && source.type === 'hr') {
+        return '数据来源：' + source.name + (source.syncedAt ? '（最近同步 ' + U.fmtTime(source.syncedAt) + '）' : '（尚未同步）') + '。';
+      }
+      return '数据来源：门店导入的考勤日报。';
     }
 
     function statCard(label, value) {

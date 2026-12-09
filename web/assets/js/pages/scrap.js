@@ -54,16 +54,24 @@
     boot();
 
     function boot() {
-      api.staffContacts().then(function (res) {
-        var ses = Auth.current() || {};
-        staffNames = ((res && res.list) || []).map(function (s) { return s.displayName || s.name; }).filter(Boolean);
-        if (ses.name && staffNames.indexOf(ses.name) < 0) staffNames.unshift(ses.name);
-      }).catch(function () {
-        staffNames = [];
-      }).then(function () {
-        entryBtn.disabled = false;
-      });
+      /* 历史记录优先渲染；人员名单非首屏关键路径，空闲时再取（60 秒短缓存） */
       loadHistory();
+      U.defer(function () {
+        api.cached('contacts.names:' + cacheScope(), 60000, api.staffContacts).then(function (res) {
+          var ses = Auth.current() || {};
+          staffNames = ((res && res.list) || []).map(function (s) { return s.displayName || s.name; }).filter(Boolean);
+          if (ses.name && staffNames.indexOf(ses.name) < 0) staffNames.unshift(ses.name);
+        }).catch(function () {
+          staffNames = [];
+        }).then(function () {
+          entryBtn.disabled = false;
+        });
+      });
+    }
+
+    function cacheScope() {
+      var ses = Auth.current() || {};
+      return String(ses.accountId || ses.staffId || '');
     }
 
     /* ---------- 录入弹窗 ---------- */
@@ -192,6 +200,7 @@
         UI.toast('已提交报废', 'success');
         var mm = String(opts.date).slice(0, 7);
         if (mm && monthInput.value !== mm) { monthInput.value = mm; state.month = mm; }
+        api.invalidate('scrap.list:');
         opts.close();
         loadHistory();
       }).catch(function (e) {
@@ -204,7 +213,11 @@
     function loadHistory() {
       histStatus.textContent = '加载中…';
       listWrap.innerHTML = '';
-      api.scrapList({ month: state.month }).then(function (res) {
+      listWrap.appendChild(UI.skeleton(2));
+      var key = 'scrap.list:' + cacheScope() + ':' + state.month;
+      api.cached(key, 30000, function () {
+        return api.scrapList({ month: state.month });
+      }).then(function (res) {
         state.list = (res && res.list) || [];
         renderHistory();
       }).catch(function () {
@@ -222,7 +235,17 @@
         return;
       }
       histStatus.textContent = '共 ' + state.list.length + ' 次 · 最近 ' + shortDate(state.list[0].date);
-      state.list.forEach(function (r) {
+
+      /* 分片渲染：先展示最近 6 次，滚动到底部附近再追加，避免一次挂满多条明细 */
+      var CHUNK = 6;
+      var cursor = 0;
+      var moreBtn = U.el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '加载更多' });
+      var observer = null;
+      moreBtn.style.display = 'block';
+      moreBtn.style.margin = '10px auto 0';
+      moreBtn.addEventListener('click', appendMore);
+
+      function recordNode(r) {
         var items = r.items || [];
         var reasons = [];
         items.forEach(function (it) {
@@ -260,8 +283,28 @@
 
         var box = U.el('div', { class: 'scrap-hist' }, [head, list]);
         if (r.note) box.appendChild(U.el('p', { class: 'scrap-hist-note', text: r.note }));
-        listWrap.appendChild(box);
-      });
+        return box;
+      }
+
+      function appendMore() {
+        var end = Math.min(state.list.length, cursor + CHUNK);
+        for (; cursor < end; cursor++) listWrap.appendChild(recordNode(state.list[cursor]));
+        if (moreBtn.parentNode === listWrap) listWrap.appendChild(moreBtn);
+        if (cursor >= state.list.length) {
+          if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+          if (observer) { observer.disconnect(); observer = null; }
+        } else if (!moreBtn.parentNode) {
+          listWrap.appendChild(moreBtn);
+        }
+      }
+
+      appendMore();
+      if (cursor < state.list.length && typeof IntersectionObserver !== 'undefined') {
+        observer = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) appendMore();
+        }, { rootMargin: '400px 0px' });
+        observer.observe(moreBtn);
+      }
     }
 
     function removeRecord(r, btn) {
@@ -274,6 +317,7 @@
         btn.disabled = true;
         api.scrapRemove({ id: r.id }).then(function () {
           UI.toast('已删除', 'success');
+          api.invalidate('scrap.list:');
           loadHistory();
         }).catch(function (e) {
           btn.disabled = false;

@@ -8,7 +8,8 @@
     var state = { list: [], keyword: '', store: null };
     var main = Layout.staffShell({ title: '门店人员', active: 'profile', back: 'profile.html' }, UI.skeleton(2));
 
-    api.staffContacts().then(function (res) {
+    var ses = Auth.current() || {};
+    api.cached('staff.contacts:' + String(ses.accountId || ses.staffId || ''), 60000, api.staffContacts).then(function (res) {
       /* 飞书工号为「测试账号」的内部测试账号不在通讯录展示 */
       state.list = (res.list || []).filter(function (s) {
         return String(s.feishuEmpNo || '').trim() !== '测试账号';
@@ -52,7 +53,7 @@
           return;
         }
         var card = U.el('div', { class: 'card' });
-        list.forEach(function (s) {
+        UI.renderChunked(card, list, function (s) {
           var profileHref = 'user-profile.html?id=' + encodeURIComponent(s.id);
           var main = U.el('div', { class: 'data-row-main data-row-link', role: 'button', tabindex: '0' }, [
             U.el('div', { class: 'data-row-title' }, [
@@ -69,14 +70,13 @@
           main.addEventListener('keydown', function (e) {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); location.href = profileHref; }
           });
-          var row = U.el('div', { class: 'data-row' }, [
+          return U.el('div', { class: 'data-row' }, [
             U.el('a', { href: profileHref, 'aria-label': '查看' + (s.displayName || s.name) + '的主页' }, [
               UI.userAvatar(s.name, s.avatar, 'avatar-sm')
             ]),
             main
           ]);
-          card.appendChild(row);
-        });
+        }, { chunk: 20 });
         listBox.appendChild(card);
         listBox.appendChild(U.el('p', { class: 'small muted', style: { marginTop: '10px', textAlign: 'center' }, text: '人员信息仅限门店内部使用，请勿外传。' }));
       }

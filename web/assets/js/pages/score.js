@@ -9,8 +9,13 @@
     var all = [];
     var dimsCfg = [];
     var selected = '';
+    var ses = Auth.current() || {};
+    var scope = String(ses.accountId || ses.staffId || '');
 
-    Promise.all([api.getMyScores(), api.getDimensions()]).then(function (res) {
+    Promise.all([
+      api.cached('score.my:' + scope, 60000, api.getMyScores),
+      api.cached('score.dims', 60000, api.getDimensions)
+    ]).then(function (res) {
       all = res[0] || [];
       dimsCfg = res[1] || [];
       if (!all.length) { renderEmpty(); return; }
@@ -26,7 +31,9 @@
       selected = month;
       main.innerHTML = '';
       main.appendChild(UI.skeleton(3));
-      api.getScore(month).then(function (score) {
+      api.cached('score.get:' + scope + ':' + month, 30000, function () {
+        return api.getScore(month);
+      }).then(function (score) {
         main.innerHTML = '';
         main.appendChild(render(score, month));
       }).catch(function (e) {

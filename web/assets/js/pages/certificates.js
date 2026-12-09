@@ -10,11 +10,18 @@
     load();
 
     function load() {
-      api.getMe().then(function (staff) {
-        return api.certList(staff.id).catch(function () { return { list: [] }; });
-      }).then(function (res) {
+      var ses = Auth.current() || {};
+      var scope = String(ses.accountId || ses.staffId || '');
+      var staffId = String(ses.staffId || '');
+      Promise.all([
+        api.cached('staff.me:' + scope, 60000, api.getMe),
+        staffId
+          ? api.cached('cert.list:' + scope + ':' + staffId, 60000, function () { return api.certList(staffId); })
+            .catch(function () { return { list: [] }; })
+          : Promise.resolve({ list: [] })
+      ]).then(function (r) {
         main.innerHTML = '';
-        main.appendChild(render((res && res.list) || []));
+        main.appendChild(render((r[1] && r[1].list) || []));
       }).catch(function (e) {
         main.innerHTML = '';
         main.appendChild(UI.errorState({ message: e.message, onRetry: function () { location.reload(); } }));
@@ -75,7 +82,7 @@
         }
         var grid = U.el('div', { class: 'cert-grid' });
         items.forEach(function (c) {
-          var img = U.el('img', { alt: c.name });
+          var img = U.el('img', { alt: c.name, loading: 'lazy', decoding: 'async' });
           var item = U.el('button', { class: 'cert-item', type: 'button' }, [img, U.el('span', { text: c.name })]);
           api.getFileUrl(c.certKey).then(function (url) { if (url) img.src = url; });
           item.addEventListener('click', function () {

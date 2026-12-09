@@ -12,22 +12,47 @@
       U.el('p', { text: '薪资、量化分、通知与门店设置统一收在这里；仅显示当前账号有权限的入口。' })
     ]));
 
-    content.appendChild(group('人力', [
-      item('money', '薪资管理', '每月录入、核对与批量发布', 'admin-salary.html'),
-      item('star', '量化分管理', '打分、调整与批量发布', 'admin-score.html'),
-      item('clock', '考勤台账', '月度出勤、月休与工时', 'admin-attendance.html')
-    ]));
+    var people = [
+      item('users', '档案', '员工档案与详情', 'admin-staff.html'),
+      item('clock', '考勤', '月度出勤、月休与工时', 'admin-attendance.html'),
+      item('money', '薪资', '每月录入、核对与批量发布', 'admin-salary.html'),
+      item('star', '量化分', '打分、调整与批量发布', 'admin-score.html'),
+      item('check', '审批中心', '排休、报销、涨薪等审批', 'admin-approvals.html')
+    ];
+    if (isSuper) {
+      people.splice(1, 0, item('shield', '健康证', '批量核验与到期提醒', 'admin-health-verify.html'));
+      people.push(item('money', '报销', '报销单审核与管理', 'admin-reimburse.html'));
+    }
+    content.appendChild(group('人员管理', people));
 
     var ops = [
+      item('file', '门店订单', '同步订单与出餐，按日期查看', 'admin-orders.html'),
+      item('bell', '通知消息', '发布公告、查看已读', 'admin-notices.html'),
       item('clipboard', '任务管理', '任务模板、执行与审核', 'admin-tasks.html'),
-      item('bell', '通知管理', '发布公告、查看已读', 'admin-notices.html')
+      item('clock', '出餐记录', '出餐流水与播报队列', 'admin-meals.html')
     ];
-    if (isSuper) ops.push(item('clock', '效期配置', '效期规则与预警设置', 'admin-expiry.html'));
-    content.appendChild(group('运营', ops));
+    if (isSuper) ops.splice(1, 0, item('clock', '效期配置', '效期规则与预警设置', 'admin-expiry.html'));
+    content.appendChild(group('门店运营', ops));
 
-    var sys = [item('shield', '健康证核验', '批量核验与到期提醒', 'admin-health-verify.html')];
-    if (isSuper) sys.push(item('settings', '系统设置', '门店信息、权限与备份', 'admin-settings.html'));
-    content.appendChild(group('系统', sys));
+    if (isSuper) {
+      content.appendChild(group('宿舍管理', [
+        item('home', '宿舍水电', '公示账单、确认收款', 'admin-dorm.html')
+      ]));
+    }
+
+    var sys = [];
+    if (isSuper) {
+      sys = [
+        item('refresh', '门店助手', '账号、同步频率与同步状态', 'admin-order-sync.html'),
+        item('bell', '运营通', '账号密码、同步开关与同步日志', 'admin-ops-sync.html'),
+        item('megaphone', '播报设置', '出餐取餐、订单与运营通播报、队列与补报', 'admin-broadcast.html'),
+        item('bell', '飞书推送', '按类型配置开关、目标与文案', 'admin-feishu.html'),
+        item('settings', '飞鹅配置', '飞鹅云打印机、纸张与份数', 'admin-feie.html'),
+        item('settings', '系统设置', '基础信息、权限管理与数据安全', 'admin-settings.html'),
+        item('clock', 'HR 同步', '排班、考勤日报 Cookie 与同步状态', 'admin-hr-sync.html')
+      ];
+    }
+    if (sys.length) content.appendChild(group('系统设置', sys));
 
     var account = group('账号', [
       item('user', '员工端主页', '切换到员工端查看', 'profile.html')

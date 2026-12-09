@@ -24,6 +24,8 @@ function env_checks()
         array('name' => 'PHP 版本', 'need' => '7.4 及以上', 'value' => PHP_VERSION, 'ok' => PHP_VERSION_ID >= 70400),
         array('name' => 'PDO 扩展', 'need' => '已启用', 'value' => extension_loaded('pdo') ? '已启用' : '未启用', 'ok' => extension_loaded('pdo')),
         array('name' => 'PDO MySQL 驱动', 'need' => '已启用', 'value' => extension_loaded('pdo_mysql') ? '已启用' : '未启用', 'ok' => extension_loaded('pdo_mysql')),
+        array('name' => 'OpenSSL 扩展', 'need' => '已启用（订单同步凭据加密）', 'value' => extension_loaded('openssl') ? '已启用' : '未启用', 'ok' => extension_loaded('openssl')),
+        array('name' => 'cURL 扩展', 'need' => '推荐（订单同步接口）', 'value' => extension_loaded('curl') ? '已启用' : '未启用，将使用 stream 方式', 'ok' => true, 'optional' => true),
         array('name' => 'Fileinfo 扩展', 'need' => '可选（缺失时自动降级）', 'value' => extension_loaded('fileinfo') ? '已启用' : '未启用，将使用文件头校验', 'ok' => true, 'optional' => true),
         array('name' => '根目录可写', 'need' => '可写（生成 config.php）', 'value' => is_writable($root) ? '可写' : '不可写', 'ok' => is_writable($root)),
         array('name' => 'uploads 目录', 'need' => '存在且可写', 'value' => is_dir($upload) ? (is_writable($upload) ? '可写' : '不可写') : '不存在', 'ok' => is_dir($upload) && is_writable($upload)),
@@ -103,6 +105,21 @@ function write_config($db, $app)
     $ok = @file_put_contents($file, $content, LOCK_EX);
     if (!$ok) return false;
     @chmod($file, 0644);
+    return true;
+}
+
+/* 订单同步独立加密密钥：单独文件、单独密钥，不与数据库配置混在一起 */
+function write_order_sync_secret()
+{
+    $file = APP_ROOT . '/config.order-sync.php';
+    if (is_file($file)) return true;
+    $key = bin2hex(random_bytes(32));
+    $content = "<?php\n"
+        . "/* 订单同步加密密钥（独立密钥），由 install.php 自动生成于 " . date('Y-m-d H:i:s') . "。\n"
+        . " * 请勿提交到代码仓库，也不要通过 Web 直接访问。 */\n"
+        . "return array('key' => '" . $key . "');\n";
+    if (@file_put_contents($file, $content, LOCK_EX) === false) return false;
+    @chmod($file, 0600);
     return true;
 }
 
@@ -195,9 +212,28 @@ if (!$configExists && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['do_
 
                 if (!$errors) {
                     $cfgDb = array('host' => $host, 'port' => $port, 'name' => $name, 'user' => $user, 'pass' => $pass, 'charset' => 'utf8mb4');
-                    $cfgApp = array('timezone' => 'Asia/Shanghai', 'session_name' => 'TSSTAFFSID', 'upload_max_mb' => 20);
+                    $cfgHttps = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+                        || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
+                    $cfgHost = isset($_SERVER['HTTP_HOST']) ? (string)$_SERVER['HTTP_HOST'] : 'localhost';
+                    $cfgDir = isset($_SERVER['SCRIPT_NAME']) ? rtrim(str_replace('\\', '/', dirname((string)$_SERVER['SCRIPT_NAME'])), '/') : '';
+                    $cfgApp = array(
+                        'timezone' => 'Asia/Shanghai',
+                        'session_name' => 'TSSTAFFSID',
+                        'upload_max_mb' => 20,
+                        'public_url' => ($cfgHttps ? 'https' : 'http') . '://' . $cfgHost . $cfgDir,
+                        'cron_token' => bin2hex(random_bytes(16)),
+                        'sync_token' => bin2hex(random_bytes(16))
+                    );
                     if (!write_config($cfgDb, $cfgApp)) {
                         $errors[] = 'config.php 写入失败，请确认网站根目录可写（Linux 一般为 755 / 属主为 Web 用户）。';
+                    }
+                }
+
+                $syncSecretOk = false;
+                if (!$errors) {
+                    $syncSecretOk = write_order_sync_secret();
+                    if (!$syncSecretOk) {
+                        error_log('install.php: config.order-sync.php write failed');
                     }
                 }
 
@@ -217,7 +253,8 @@ if (!$configExists && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['do_
                         'adminPhone' => $adminPhone,
                         'demo' => $withDemo && $demoResult !== null,
                         'demoResult' => $demoResult,
-                        'db' => $name
+                        'db' => $name,
+                        'syncSecret' => $syncSecretOk
                     );
                     $_SESSION = array();
                 }
@@ -317,6 +354,7 @@ code{background:#f3f4f6;padding:2px 6px;border-radius:5px;font-size:12px}
       <tr><th>登录手机号</th><td class="mono"><?php echo h($success['adminPhone']); ?></td></tr>
       <tr><th>登录密码</th><td>你在上一步设置的密码</td></tr>
       <tr><th>演示数据</th><td><?php echo $success['demo'] ? '已导入（含 11 名演示员工）' : '未导入'; ?></td></tr>
+      <tr><th>订单同步密钥</th><td><?php echo $success['syncSecret'] ? '已生成 config.order-sync.php（独立密钥）' : '未生成；首次在后台保存订单同步账号时会自动生成'; ?></td></tr>
       <?php if (!empty($success['demoResult'])): ?>
       <tr><th>导入统计</th><td><?php
           $parts = array();

@@ -4,17 +4,45 @@
 
   window.Pages = window.Pages || {};
 
-  function currentMonth() {
-    var d = new Date();
-    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
+  /* 门店/顾客时区固定为 Asia/Shanghai（UTC+8，无夏令时），
+     避免手机系统时区不同导致“当月”落在错误的月份。 */
+  var CN_TZ_OFFSET = 8 * 60 * 60 * 1000;
+
+  function cnDate(date) {
+    return new Date(date.getTime() + CN_TZ_OFFSET);
   }
 
+  function currentMonth() {
+    var d = cnDate(new Date());
+    return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2);
+  }
+
+  function pad2(n) {
+    return ('0' + n).slice(-2);
+  }
+
+  /* 统一把到期日归一为 YYYY-MM-DD：
+     - 日期字符串按“字面日历日”解析，避免 UTC/本地时区互相换算造成月初月末偏移；
+     - 纯时间戳（秒/毫秒）按浏览器本地时区换算成自然日。 */
   function isoDate(value) {
-    var s = String(value || '').trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    var m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/.exec(s);
+    var s = String(value == null ? '' : value).trim();
+    if (!s) return '';
+
+    if (/^\d{10}(\d{3})?$/.test(s)) {
+      var ts = s.length === 10 ? Number(s) * 1000 : Number(s);
+      var td = new Date(ts);
+      if (!isNaN(td.getTime())) {
+        var bd = cnDate(td);
+        return bd.getUTCFullYear() + '-' + pad2(bd.getUTCMonth() + 1) + '-' + pad2(bd.getUTCDate());
+      }
+    }
+
+    var m = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/.exec(s);
     if (!m) return '';
-    return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+    var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    var dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+    return y + '-' + pad2(mo) + '-' + pad2(d);
   }
 
   function monthLabel(month) {
@@ -25,8 +53,8 @@
     return String(v == null ? '' : v).trim();
   }
 
-  window.Pages['inventory-preview'] = function (params) {
-    params = params || {};
+  window.Pages['inventory-preview'] = function (ctx) {
+    var params = (ctx && ctx.params) || {};
     var month = /^\d{4}-\d{2}$/.test(params.month || '') ? params.month : currentMonth();
     var editorUrl = 'inventory.html?month=' + encodeURIComponent(month);
     var main = Layout.staffShell({ title: '盘点预览', active: 'tasks', back: editorUrl });
@@ -40,7 +68,11 @@
       state.loading = true;
       state.error = '';
       paint();
-      api.inventoryOverview({ month: month }).then(function (res) {
+      var ses = Auth.current() || {};
+      var key = 'inventory.overview:' + (ses.accountId || ses.staffId || '') + ':' + month;
+      api.cached(key, 30000, function () {
+        return api.inventoryOverview({ month: month });
+      }).then(function (res) {
         state.sheetId = res.id || '';
         state.items = (res.items || []).slice();
         state.loading = false;
@@ -57,8 +89,11 @@
       return s ? s.slice(0, 7) : '';
     }
 
-    function isExpiring(it) {
-      return monthOf(it.expiry1) === month || monthOf(it.expiry2) === month;
+    /* 「当月到期」按当前自然月统计，与所选盘点月份无关；
+       首/第二批到期日任一落在该月内即计入，不区分是否已完成盘点。 */
+    function isExpiring(it, monthKey) {
+      var key = monthKey || currentMonth();
+      return monthOf(it.expiry1) === key || monthOf(it.expiry2) === key;
     }
 
     function filledCount() {
@@ -76,15 +111,16 @@
       return textOf(it.qty) !== '';
     }
 
-    function expiringItems() {
-      return state.items.filter(isExpiring);
+    function expiringItems(monthKey) {
+      var key = monthKey || currentMonth();
+      return state.items.filter(function (it) { return isExpiring(it, key); });
     }
 
     function paint() {
       pane.innerHTML = '';
       pane.appendChild(toolbar());
       if (state.loading) {
-        pane.appendChild(U.el('div', { class: 'card' }, [U.el('div', { class: 'card-body', text: '加载中…' })]));
+        pane.appendChild(UI.skeleton(3));
         return;
       }
       if (state.error) {
@@ -157,7 +193,8 @@
     function summaryCard() {
       var total = state.items.length;
       var filled = filledCount();
-      var due = expiringItems().length;
+      var dueMonth = currentMonth();
+      var due = expiringItems(dueMonth).length;
       var card = U.el('div', { class: 'card', style: { marginBottom: '12px' } });
       card.appendChild(U.el('div', { class: 'card-head' }, [
         U.el('div', { class: 'card-title', text: '盘点总览' })
@@ -179,7 +216,8 @@
     }
 
     function expiringCard() {
-      var list = expiringItems();
+      var dueMonth = currentMonth();
+      var list = expiringItems(dueMonth);
       var card = U.el('div', { class: 'card', style: { marginBottom: '12px' } });
       card.appendChild(U.el('div', { class: 'card-head' }, [
         U.el('div', { class: 'card-title', text: '当月到期' }),
@@ -191,7 +229,7 @@
       }
       list.forEach(function (it) {
         var dates = [isoDate(it.expiry1), isoDate(it.expiry2)].filter(function (s) {
-          return s.slice(0, 7) === month;
+          return s.slice(0, 7) === dueMonth;
         });
         var row = U.el('div', { class: 'inv-due-row' });
         row.appendChild(U.el('div', {}, [
@@ -237,29 +275,61 @@
         U.el('span', { text: '首批到期' }),
         U.el('span', { text: '第二批到期' })
       ]));
+      var units = [];
       groups.forEach(function (g) {
-        card.appendChild(U.el('div', { class: 'inv-group', text: g.name + ' · ' + g.rows.length + ' 项' }));
-        g.rows.forEach(function (it) {
-          var expiring = isExpiring(it);
-          var done = isDone(it);
-          var row = U.el('div', {
-            class: 'inv-pv-row' + (done ? ' is-done' : '') + (expiring ? ' is-expiring' : '')
-          });
-          var nameCell = U.el('div', { class: 'inv-pv-name', 'data-label': '货品名' }, [
-            U.el('span', { text: textOf(it.name) || '—' })
-          ]);
-          if (done) nameCell.appendChild(U.el('span', { class: 'inv-done-badge', text: '已完成' }));
-          if (expiring) nameCell.appendChild(U.el('span', { class: 'inv-exp-badge', text: '当月到期' }));
-          row.appendChild(nameCell);
-          row.appendChild(cell(submitterName(it), '提交人'));
-          row.appendChild(cell(it.spec, '规格'));
-          row.appendChild(cell(it.unit, '单位'));
-          row.appendChild(cell(it.qty, '数量'));
-          row.appendChild(cell(isoDate(it.expiry1), '首批到期'));
-          row.appendChild(cell(isoDate(it.expiry2), '第二批到期'));
-          card.appendChild(row);
-        });
+        units.push({ group: g.name, count: g.rows.length });
+        g.rows.forEach(function (it) { units.push({ item: it }); });
       });
+      var cursor = 0;
+      var CHUNK = 30;
+      var moreBtn = U.el('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '加载更多' });
+      var observer = null;
+      moreBtn.addEventListener('click', appendMore);
+
+      function detailRow(it) {
+        var expiring = isExpiring(it);
+        var done = isDone(it);
+        var row = U.el('div', {
+          class: 'inv-pv-row' + (done ? ' is-done' : '') + (expiring ? ' is-expiring' : '')
+        });
+        var nameCell = U.el('div', { class: 'inv-pv-name', 'data-label': '货品名' }, [
+          U.el('span', { text: textOf(it.name) || '—' })
+        ]);
+        if (done) nameCell.appendChild(U.el('span', { class: 'inv-done-badge', text: '已完成' }));
+        if (expiring) nameCell.appendChild(U.el('span', { class: 'inv-exp-badge', text: '当月到期' }));
+        row.appendChild(nameCell);
+        row.appendChild(cell(submitterName(it), '提交人'));
+        row.appendChild(cell(it.spec, '规格'));
+        row.appendChild(cell(it.unit, '单位'));
+        row.appendChild(cell(it.qty, '数量'));
+        row.appendChild(cell(isoDate(it.expiry1), '首批到期'));
+        row.appendChild(cell(isoDate(it.expiry2), '第二批到期'));
+        return row;
+      }
+
+      function appendMore() {
+        var end = Math.min(units.length, cursor + CHUNK);
+        for (; cursor < end; cursor++) {
+          var u = units[cursor];
+          if (u.item) card.appendChild(detailRow(u.item));
+          else card.appendChild(U.el('div', { class: 'inv-group', text: u.group + ' · ' + u.count + ' 项' }));
+        }
+        if (moreBtn.parentNode === card) card.appendChild(moreBtn);
+        if (cursor >= units.length) {
+          if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+          if (observer) { observer.disconnect(); observer = null; }
+        } else if (!moreBtn.parentNode) {
+          card.appendChild(moreBtn);
+        }
+      }
+
+      appendMore();
+      if (cursor < units.length && typeof IntersectionObserver !== 'undefined') {
+        observer = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) appendMore();
+        }, { rootMargin: '400px 0px' });
+        observer.observe(moreBtn);
+      }
       return card;
     }
   };

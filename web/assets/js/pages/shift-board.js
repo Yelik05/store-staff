@@ -49,7 +49,7 @@
       var slot = document.querySelector('.birthday-slot');
       if (slot && slot.parentNode) slot.parentNode.removeChild(slot);
     })();
-    var S = { date: U.today(), stations: [], taskDict: [], rows: [], dirty: {}, saving: false, scrollLeft: 0 };
+    var S = { date: U.today(), stations: [], taskDict: [], rows: [], dirty: {}, saving: false, scrollLeft: 0, hr: null };
     var ui = { save: null, dirty: null, scroller: null };
 
     load(S.date);
@@ -58,7 +58,14 @@
       S.date = date || S.date;
       main.innerHTML = '';
       main.appendChild(UI.skeleton(2));
-      return api.getShiftBoard(S.date).then(function (data) {
+      var week = weekRange(S.date);
+      var boardP = api.getShiftBoard(S.date);
+      var hrP = api.hrSchedule({ beginDate: week[0], endDate: week[1] }).catch(function (e) {
+        return { error: e.message, list: [], source: null, beginDate: week[0], endDate: week[1] };
+      });
+      return Promise.all([boardP, hrP]).then(function (arr) {
+        var data = arr[0];
+        S.hr = arr[1] || null;
         S.stations = data.stations || [];
         S.taskDict = data.tasks || [];
         S.rows = (data.staff || []).map(function (st) {
@@ -110,6 +117,8 @@
         text: '拖动班段整体移动，拖两端调整起止；点空白处快速新增。每人最多两段，重叠会在保存前拦截。'
       }));
 
+      page.appendChild(renderHrSchedule());
+
       var scroller = U.el('div', { class: 'sb-scroll' });
       var board = U.el('div', { class: 'sb-board', style: { width: (LEFT_W + DAY_W) + 'px' } });
 
@@ -141,8 +150,96 @@
       refreshDirty();
     }
 
-    function renderRow(row) {
-      var wrap = U.el('div', { class: 'sb-row', 'data-staff': row.id });
+    function weekRange(date) {
+      var d = U.parseDate(date) || new Date();
+      var day = d.getDay();
+      var diff = day === 0 ? -6 : 1 - day;
+      var mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff);
+      var sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+      return [ymd(mon), ymd(sun)];
+    }
+
+    function ymd(d) {
+      return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+    }
+
+    function weekdayCN(date) {
+      var d = U.parseDate(date);
+      return d ? ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] : '';
+    }
+
+    function renderHrSchedule() {
+      var hr = S.hr || {};
+      var list = hr.list || [];
+      var card = U.el('div', { class: 'card', style: { margin: '10px 0 12px' } });
+      var head = U.el('div', { class: 'card-head' }, [
+        U.el('div', {}, [
+          U.el('h3', { class: 'card-title', text: 'HR 平台门店排班' }),
+          U.el('div', { class: 'small muted', text: '只读同步自 HR 平台；下方拖动排班表仍是本系统内部排班。' })
+        ])
+      ]);
+      if (Auth.isSuper()) {
+        head.appendChild(U.el('a', { class: 'btn btn-ghost btn-sm', href: 'admin-hr-sync.html', text: '同步设置' }));
+      }
+      card.appendChild(head);
+
+      var body = U.el('div', { class: 'card-body tight' });
+      var source = hr.source;
+      var sourceText = '数据来源：' + (source && source.name ? source.name : 'HR 平台门店排班') +
+        (source && source.syncedAt ? ' · 最近同步 ' + U.fmtTime(source.syncedAt) : ' · 尚未同步') +
+        (hr.beginDate ? ' · 范围 ' + hr.beginDate + ' 至 ' + hr.endDate : '');
+      body.appendChild(U.el('p', { class: 'small muted', style: { margin: '0 0 8px' }, text: sourceText }));
+
+      if (hr.error) {
+        body.appendChild(U.el('p', { class: 'small', style: { color: 'var(--danger)', margin: '0' }, text: '排班读取失败：' + hr.error }));
+        card.appendChild(body);
+        return card;
+      }
+      if (hr.ready === false) {
+        body.appendChild(U.el('p', { class: 'small', style: { color: 'var(--danger)', margin: '0' }, text: 'HR 同步数据表尚未创建，请先执行数据库迁移。' }));
+        card.appendChild(body);
+        return card;
+      }
+      if (!list.length) {
+        body.appendChild(U.el('p', { class: 'small muted', style: { margin: '0' }, text: '暂无 HR 排班数据。请到后台「HR 同步」保存 Cookie 并点击「立即同步排班」。' }));
+        card.appendChild(body);
+        return card;
+      }
+
+      var sumTurnover = 0;
+      var sumHours = 0;
+      list.forEach(function (r) {
+        sumTurnover += Number(r.predictTurnover || 0);
+        sumHours += Number(r.totalWorkhoursHour || r.totalWorkhours || 0);
+      });
+      body.appendChild(U.el('p', { class: 'small', style: { margin: '0 0 8px' }, text: '本周预估营业额 ' + U.round2(sumTurnover) + ' · 排班总工时 ' + U.round2(sumHours) + 'h' }));
+
+      var wrap = U.el('div', { class: 'table-wrap' });
+      var table = U.el('table', { class: 'data-table', style: { minWidth: '980px' } });
+      table.innerHTML = '<thead><tr><th>日期</th><th>星期</th><th class="num">预估营业额</th><th class="num">总工时</th>' +
+        '<th class="num">管理工时</th><th class="num">运营工时</th><th class="num">训练工时</th><th class="num">预估人事占比</th><th>同步时间</th></tr></thead>';
+      var tbody = U.el('tbody');
+      list.forEach(function (r) {
+        var tr = U.el('tr');
+        tr.appendChild(U.el('td', { class: 'mono small', text: r.workDay }));
+        tr.appendChild(U.el('td', { text: r.dayOfWeek || weekdayCN(r.workDay) }));
+        tr.appendChild(U.el('td', { class: 'num', text: U.round2(r.predictTurnover || 0) }));
+        tr.appendChild(U.el('td', { class: 'num', text: U.round2(r.totalWorkhoursHour || r.totalWorkhours || 0) + 'h' }));
+        tr.appendChild(U.el('td', { class: 'num', text: U.round2(r.manageWorkhoursHour || 0) + 'h' }));
+        tr.appendChild(U.el('td', { class: 'num', text: U.round2(r.productionWorkhoursHour || 0) + 'h' }));
+        tr.appendChild(U.el('td', { class: 'num', text: U.round2(r.trainingWorkhoursHour || 0) + 'h' }));
+        tr.appendChild(U.el('td', { class: 'num', text: r.estimatedRatio || '—' }));
+        tr.appendChild(U.el('td', { class: 'small', text: U.fmtTime(r.syncedAt) || '—' }));
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      body.appendChild(wrap);
+      card.appendChild(body);
+      return card;
+    }
+
+    function renderRow(row) {      var wrap = U.el('div', { class: 'sb-row', 'data-staff': row.id });
       row.el = wrap;
 
       var staff = U.el('div', { class: 'sb-staff' });

@@ -15,9 +15,19 @@
       error: ''
     };
     load();
+
+    function cacheScope() {
+      var ses = Auth.current() || {};
+      return String(ses.accountId || ses.staffId || '');
+    }
+
+    function cacheKey() {
+      return 'inventory.get:' + cacheScope() + ':' + state.month;
+    }
+
     function currentMonth() {
-      var d = new Date();
-      return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
+      var d = new Date(Date.now() + 8 * 60 * 60 * 1000);
+      return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2);
     }
 
     function monthFromUrl() {
@@ -29,7 +39,9 @@
       state.loading = true;
       state.error = '';
       paint();
-      api.inventoryGet({ month: state.month }).then(function (res) {
+      api.cached(cacheKey(), 30000, function () {
+        return api.inventoryGet({ month: state.month });
+      }).then(function (res) {
         state.sheetId = res.id || '';
         state.items = (res.items || []).slice();
         state.dirty = false;
@@ -81,6 +93,7 @@
         }).then(function (res) {
           state.items = (res.items || []).slice();
           state.dirty = true;
+          api.invalidate('inventory.get:');
           paint();
           UI.toast('已导入 ' + res.count + ' 项物料，请补充数量与到期时间', 'success');
         }).catch(function (e) {
@@ -106,6 +119,7 @@
           state.sheetId = res.id;
           state.items = (res.items || []).slice();
           state.dirty = false;
+          api.invalidate('inventory.');
           location.href = 'inventory-preview.html?month=' + encodeURIComponent(state.month);
         }).catch(function (e) {
           UI.btnLoading(saveBtn, false);
@@ -140,7 +154,7 @@
       root.appendChild(card);
 
       if (state.loading) {
-        root.appendChild(U.el('div', { class: 'card' }, [U.el('div', { class: 'card-body', text: '加载中…' })]));
+        root.appendChild(UI.skeleton(3));
         return;
       }
       if (state.error) {
@@ -171,13 +185,17 @@
       root.appendChild(listCard);
 
       var searchInput = searchBox.querySelector('input');
-      searchInput.addEventListener('input', function () {
+      searchInput.addEventListener('input', U.debounce(function () {
         state.search = searchInput.value.trim();
         renderList();
-      });
+      }, 220));
       renderList();
 
+      /* 分片渲染：首屏只挂约 30 项，滚动到底部附近再追加，避免一次创建上千个输入框 */
+      var listObserver = null;
+      var LIST_CHUNK = 30;
       function renderList() {
+        if (listObserver) { listObserver.disconnect(); listObserver = null; }
         listBody.innerHTML = '';
         var kw = state.search.toLowerCase();
         var visible = [];
@@ -197,28 +215,75 @@
           listBody.appendChild(U.el('div', { class: 'inv-empty', text: '没有匹配「' + state.search + '」的货品' }));
           return;
         }
+
+        /* 展平成「分组标题 + 明细行」单元，追加时保持分组顺序 */
+        var units = [];
         groups.forEach(function (g) {
-          listBody.appendChild(U.el('div', { class: 'inv-group', text: g.name + ' · ' + g.rows.length + ' 项' }));
-          g.rows.forEach(function (r) {
-            listBody.appendChild(itemRow(r.item, r.index));
-          });
+          units.push({ group: g.name, count: g.rows.length });
+          g.rows.forEach(function (r) { units.push({ row: r }); });
         });
+        var cursor = 0;
+        var moreBtn = U.el('button', { class: 'btn btn-ghost btn-sm inv-more', type: 'button', text: '加载更多' });
+        moreBtn.addEventListener('click', appendMore);
+
+        function appendMore() {
+          var end = Math.min(units.length, cursor + LIST_CHUNK);
+          for (; cursor < end; cursor++) {
+            var u = units[cursor];
+            if (u.row) listBody.appendChild(itemRow(u.row.item, u.row.index));
+            else listBody.appendChild(U.el('div', { class: 'inv-group', text: u.group + ' · ' + u.count + ' 项' }));
+          }
+          /* 追加内容后把「加载更多」按钮移回末尾，保证顺序正确 */
+          if (moreBtn.parentNode === listBody) listBody.appendChild(moreBtn);
+          if (cursor >= units.length) {
+            if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+            if (listObserver) { listObserver.disconnect(); listObserver = null; }
+          } else if (!moreBtn.parentNode) {
+            listBody.appendChild(moreBtn);
+          }
+        }
+
+        appendMore();
+        if (cursor < units.length && typeof IntersectionObserver !== 'undefined') {
+          listObserver = new IntersectionObserver(function (entries) {
+            if (entries.some(function (e) { return e.isIntersecting; })) appendMore();
+          }, { rootMargin: '400px 0px' });
+          listObserver.observe(moreBtn);
+        }
       }
     }
 
     function isExpiringThisMonth(it) {
+      var key = currentMonth();
       return [it.expiry1, it.expiry2].some(function (v) {
         var s = isoDate(v);
-        return !!s && s.slice(0, 7) === state.month;
+        return !!s && s.slice(0, 7) === key;
       });
     }
 
+    function pad2(n) {
+      return ('0' + n).slice(-2);
+    }
+
     function isoDate(value) {
-      var s = String(value || '').trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-      var m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/.exec(s);
+      var s = String(value == null ? '' : value).trim();
+      if (!s) return '';
+
+      if (/^\d{10}(\d{3})?$/.test(s)) {
+        var ts = s.length === 10 ? Number(s) * 1000 : Number(s);
+        var td = new Date(ts);
+        if (!isNaN(td.getTime())) {
+          var bd = new Date(td.getTime() + 8 * 60 * 60 * 1000);
+          return bd.getUTCFullYear() + '-' + pad2(bd.getUTCMonth() + 1) + '-' + pad2(bd.getUTCDate());
+        }
+      }
+
+      var m = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/.exec(s);
       if (!m) return '';
-      return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+      var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      var dt = new Date(y, mo - 1, d);
+      if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+      return y + '-' + pad2(mo) + '-' + pad2(d);
     }
 
     function itemRow(it, index) {
